@@ -54,6 +54,11 @@ inline std::filesystem::path shm_path(std::string_view name) {
         name = name.substr(1);
     }
     // 路径拼接：/tmp + 清理后的名称，返回平台无关路径对象
+    // `/tmp/shm01`
+    // std::filesystem::path是C++17引入的跨平台路径操作库，支持路径拼接、判断是否存在、删除文件等
+    // 支持路径拼接：/tmp / "shm01" → /tmp/shm01
+    // 支持路径判断：/tmp/shm01.exists() → true
+    // 支持路径删除：/tmp/shm01.remove() → true
     return std::filesystem::path("/tmp") / name;
 }
 
@@ -166,6 +171,7 @@ public:
         // O_CREAT：文件不存在则新建
         // O_TRUNC：文件已存在直接截断清空覆盖
         // 0644 文件权限：所有者读写，组/其他只读
+        // .c_str()：将string_view转换为const char*，确保系统调用参数匹配
         const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
         if (fd < 0) {
             // open系统调用返回-1，打开失败
@@ -208,13 +214,14 @@ public:
 
         // 新建共享内存默认全部清零，避免残留脏数据
         // memset()：C库函数，将内存区域设置为指定值（0表示清零）
-        //各个参数解析：
+        // 各个参数解析：
         // ptr：要清零的内存区域起始地址
         // 0：设置为0，清零内存
         // size：要清零的字节数
         std::memset(ptr, 0, size);
 
         // 调用私有构造函数构造实例，owner=true 标记为创建所有者
+        // ptr：内存映射地址；size：映射字节长度；fd：文件描述符；owner：是否为创建所有者；path：文件路径
         return ShmRegion(ptr, size, fd, true, path);
     }
 
@@ -257,6 +264,8 @@ public:
         }
 
         // struct stat：POSIX结构体，保存文件元信息：大小、权限、时间等，<sys/stat.h>
+        /*## struct stat 是什么
+        `<sys/stat.h>` / `<sys/types.h>`，POSIX，用来存**文件元信息**，`stat()` / `fstat()` / `lstat()` 填充它：*/
         struct stat st{}; // {}零初始化全部成员
         // fstat(fd,&st)：传入文件描述符，把文件信息填充到st结构体；返回<0代表失败
         // st.st_size：off_t类型，文件字节大小；是有符号类型，转size_t无符号做比较

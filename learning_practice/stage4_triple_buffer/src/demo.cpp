@@ -255,6 +255,22 @@ void test_stress() {
 
     std::vector<std::thread> readers;
     for (int r = 0; r < 4; ++r) {
+        /*## 捕获列表 [&, r]
+        - `&` ：默认按引用捕获用到的外部变量：
+        - `reader`
+        - `running`
+        - `errors`
+        - `read_counts`
+        - `read_max`
+
+        - `r` ： 显式按值捕获 ，覆盖默认的按引用。
+        为什么`r` 必须按值：
+        for (int r = 0; r < 4; ++r) {
+            readers.emplace_back([&, r]() { ... });
+        }
+        如果按引用捕获`r` ，4 个线程看到的是同一个`r` ，循环结束后它是 4，写`read_counts[4]` 就越界了。
+        按值捕获后，每个线程拿到的是创建那一刻的副本：0、1、2、3。
+        `kTotal` 是`constexpr` ，不需要捕获，直接当常量用。*/
         readers.emplace_back([&, r]() {
             // 每个线程克隆独立读者句柄
             auto local = reader.clone();

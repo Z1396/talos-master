@@ -90,6 +90,7 @@ class SpmcTripleBuffer {
                 auto s = state_.load(std::memory_order_relaxed);
                 
                 // 2. 检查写者标记
+                // 这里是防止写的时候读
                 if (s & WRITER_BIT) {
                     // 有写者持有锁，自旋等待
                     // SPIN_HINT() 在 x86 上是 PAUSE 指令
@@ -142,18 +143,27 @@ class SpmcTripleBuffer {
                 auto s = state_.load(std::memory_order_relaxed);
                 
                 // 如果已经有写者，自旋等待
+                /*if (a & b)   // 按位与：结果非零就成立**只要这个最终数字不是 0，if 就判为真**
+                 if (a && b)   // 逻辑与：a、b都为非零才成立0b0001 && 0b0010为true*/
                 if (s & WRITER_BIT) {
                     SPIN_HINT();
                     continue;
                 }
                 
                 // 尝试 CAS：设置写者标记（s | WRITER_BIT）
-                // 注意：这里保留了读者计数（s 的低31位不变）
+                // 注意：这里保留了读者计数（s 的低31位不变）如果有读者在读，写者标记位会被设置为 1
+                // cas： state_ 和 s 如果相等就把state_ 改成 s | WRITER_BIT 如果不相等就等于 s
+                /*## 4. compare_exchange_weak 为什么用 weak
+                - `weak` 允许“伪失败”：即使值没变也可能返回 false；
+                - 放在`while(true)` 里，伪失败只是多跑一轮；
+                - 在 ARM 的 LL/SC 架构上，`weak` 比`strong` 更自然、更便宜；
+                - x86 上两者差不多。*/
                 if (state_.compare_exchange_weak(
                         s,
                         s | WRITER_BIT,  // 设置最高位为 1
                         std::memory_order_acquire,
-                        std::memory_order_relaxed)) {
+                        std::memory_order_relaxed)) 
+                {
                     break;  // 成功抢占
                 }
                 // CAS 失败 → 重试
@@ -178,6 +188,8 @@ class SpmcTripleBuffer {
             // fetch_and(~WRITER_BIT)：原子地清除最高位
             // 等价于：state_ &= ~WRITER_BIT
             // memory_order_release：之前的写操作不能重排到 store 之后
+                /*按位取反 `~0x80000000u`：
+                结果：`0x7FFFFFFFu`*/
             state_.fetch_and(~WRITER_BIT, std::memory_order_release);
         }
     };
@@ -207,8 +219,7 @@ class SpmcTripleBuffer {
         // 每次写入自增，读者据此判断是否有新数据
         // 原子类型：读者和写者可能同时访问
         // 再次缓存行对齐，避免与 lock 在同一缓存行
-        alignas(std::hardware_destructive_interference_size) 
-            std::atomic<std::uint64_t> generation{0};
+        alignas(std::hardware_destructive_interference_size) std::atomic<std::uint64_t> generation{0};
     };
 
 public:
@@ -312,7 +323,15 @@ public:
         // 拷贝时继承被拷贝者的已读版本号
         // 这样克隆的读者不会重复读取历史数据
         Read(const Read& other)
+             /*`state_(other.state_)` 调用的是`shared_ptr` 的 拷贝构造 ：
+            - 不复制`State` 对象本身；
+            - 只是把指针复制一份，并把引用计数 +1；
+            - 原句柄和新句柄指向 同一个 State 。*/
             : state_(other.state_)      // 共享同一个 State
+            /*它是普通成员，不是指针，也不是`shared_ptr` ：
+            - 拷贝构造时按值复制；
+            - 之后 A 的`last_gen_` 变成 5，不会影响 B 的`last_gen_` ；
+            - 不存在“共享所有权”的问题，就是各自持有一份数字。*/
             , last_gen_(other.last_gen_) // 继承已读版本
         {}
 
@@ -332,7 +351,12 @@ public:
         // ---------- 克隆读者 ----------
         // 返回当前读者的拷贝
         // 新读者继承已读版本，不会重复读旧数据
+        /*## 5. [[nodiscard]] 和 const
+        - `[[nodiscard]]` ：克隆出来的句柄如果不接收，就没有意义，编译器会警告；
+        - `const` ：`clone()` 不修改原句柄，只是读它的两个字段；
+        - 因为`*this` 是 const 左值，`return *this` 只能走拷贝构造，不能 move。*/
         [[nodiscard]] Read clone() const { 
+            // `*this` 是当前读者对象。`clone()` 返回`Read` 值，所以会调用 拷贝构造函数 ：`Read(const Read&)`
             return *this; 
         }
 
@@ -367,8 +391,7 @@ public:
 
             // ---------- 慢速路径：加锁读取 ----------
             // 注意：从快速路径到慢速路径之间，写者可能已经更新了数据
-            // 所以必须在锁内重新检查
-
+            // 所以必须在锁内重新检查版本号
             // 1. 获取读锁（如果有写者则等待）
             state_->lock.read_lock();
 

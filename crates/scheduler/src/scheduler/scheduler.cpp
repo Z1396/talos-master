@@ -300,6 +300,7 @@ auto Scheduler::add_system(std::unique_ptr<SystemBase> system)
     -> std::expected<uint64_t, SchedulerError> {
     // 空系统直接崩溃，非法入参
     if (!system) {
+        //std::abort()：直接崩溃，不执行后续代码
         std::abort();
     }
     // 校验调度器未运行
@@ -327,7 +328,22 @@ auto Scheduler::add_system(std::unique_ptr<SystemBase> system)
         return static_cast<uint64_t>(compute_systems_.size() - 1);
     }
     // 不存在其他调度策略，走到此处为代码逻辑错误
+    // std::unreachable()：编译期断言，如果走到此处，说明代码逻辑错误
+    // 会触发编译器优化，生成更高效的代码
+    // 例如：if (policy.is_fixed_rate()) {...} else if (policy.is_pool() || policy.is_visualization()) {...} else {...}
     std::unreachable();
+    /*### 写 std::unreachable (); 就是你跟编译器承诺：
+    > 放心，正常情况下绝对不会走到这里。
+    编译器拿到这个承诺之后，会做两件事：
+    1. ✅ 把「缺少 return」的警告消掉（最直观效果）
+    2. ✅ **优化器利用这个承诺去改生成的汇编**（这就是 hint 的优化部分）
+
+    #### 什么叫优化？
+    如果编译器知道后面这行永远走不到：
+    - 不需要生成处理这个分支的代码
+    - 不需要预留 “走到函数末尾” 的逻辑
+    - 甚至可以简化 switch 的跳转表，少几条跳转指令，代码更小、跑更快
+    👉 hint 不是强制命令，是**程序员给优化器的附加信息**，辅助它优化。*/
 }
 
 /// 构建系统拓扑：校验通道冲突、构建依赖分层、初始化TBB线程池、绑定所有通道

@@ -19,6 +19,7 @@ class FrameSynchronizer {
 public:
     static constexpr size_t kPoseCount       = 4;                       // 位姿数量
     static constexpr size_t kMaxCachedFrames = 128;                     // 最大缓存帧数
+    // std::array<PoseMeta, kPoseCount> 表示 4 个位姿的元数据
     using PoseBundle                         = std::array<PoseMeta, kPoseCount>; // 位姿包
 
     // 推收位姿，更新缓存。

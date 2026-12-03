@@ -268,6 +268,7 @@ struct PolicyInfo {
 template <typename Policy>
 [[nodiscard]] constexpr auto make_policy_info() noexcept -> PolicyInfo {
     // 匹配固定频率类策略
+    // 只有明确写出频率参数的策略才会被匹配例如 fixed_rate<F, A, P>为固定频率策略，fixed_rate<F>不是固定频率策略
     if constexpr (is_fixed_rate_policy_v<Policy>) 
     {
         return PolicyInfo{

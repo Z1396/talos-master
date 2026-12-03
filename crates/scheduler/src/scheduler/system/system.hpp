@@ -185,6 +185,10 @@ using local_to_tuple_t = local_to_tuple_impl<T, is_local_type<T>::value>::type;
 template <typename... Ts>
 struct extract_local_types<std::tuple<Ts...>> {
     // 折叠表达式拼接所有子元组
+    // 例如：std::tuple_cat(std::declval<local_to_tuple_t<Ts>>()...)
+    // 会生成 std::tuple<local_to_tuple_t<Ts>, local_to_tuple_t<T2>, ...>
+    
+    // std::declval<local_to_tuple_t<Ts>>()...：编译期断言，确保所有参数都是 local 类型
     using type = decltype(std::tuple_cat(std::declval<local_to_tuple_t<Ts>>()...));
 };
 
@@ -473,6 +477,22 @@ template <typename F, typename Policy = default_policy>
     remove_reference_t	是	        否	            否	                    否
     remove_cvref_t	    是	        是	            否	                    否
     decay_t	            是	        是	            是	                    是
+    
+    数组退化例子：
+    int arr[3] → int*
+    int* arr → int*
+    int* arr[3] → int*
+    不退化例子：
+    int arr[3] → int[3]
+    int* arr → int*
+    int* arr[3] → int* arr
+
+    函数退化例子：
+    int f(int, int) → int(*)()
+    int (*f)(int, int) → int(*)()
+    函数不退化例子：
+    int f(int, int) → int(int, int)
+    int (*f)(int, int) → int(int, int)
     */
     return std::make_unique<System<std::decay_t<F>, Policy>>(
         /*std::forward<F>(func) 配合 decay 完整流程

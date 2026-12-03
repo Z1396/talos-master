@@ -392,9 +392,17 @@ constexpr SystemMeta extract_system_meta(std::string name) noexcept {
     using args   = traits::args_tuple;
 
     // 编译期索引序列展开，遍历所有参数，逐个提取元数据
-    /*std::index_sequence作用：编译期萃取元组第 I 个元素的类型，纯编译期计算，无运行开销。
-    I：编译期下标，从 0 开始
-    Tuple：任意 std::tuple / std::pair / std::array 等类元组类型*/
+    /*# 整体流程串一遍（arity=3）
+    1. `make_index_sequence<3>` → 造出 `index_sequence<0,1,2>`
+    2. 传给模板 lambda → 推导 `Is... = 0,1,2`
+    3. 折叠表达式展开逗号序列
+    4. 依次取出 `args` 元组里第 0、1、2 号类型
+    5. 依次调用 `extract_one_param<T>(meta)`
+    6. lambda 执行完结束，没有名字，用完即扔
+    # 版本门槛记死
+    - `<std::size_t... Is>` 在 lambda 上：**C++20 才支持模板 lambda**
+    - `(expr , ...)` 折叠表达式：C++17
+    - 如果你切 C++17，不能把模板写在 lambda 头上，必须单独写一个模板 helper struct / 函数来做这个展开*/
     // [&]：表示lambda内部可以通过引用使用外部变量。
     [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         /*std::tuple_element_t作用：编译期从类元组类型中萃取第 I 个元素的类型，无运行开销。
@@ -409,31 +417,31 @@ constexpr SystemMeta extract_system_meta(std::string name) noexcept {
         detail::extract_one_param<float>(meta);*/
         // extract_one_param<std::tuple_element_t<Is, args>>(meta)：根据第 Is 个参数类型，提取元数据
         (detail::extract_one_param<std::tuple_element_t<Is, args>>(meta), ...);
+        /*语法格式：`( 表达式 , ... )` → 二元折叠，逗号运算符
+        包是 `Is...`，会把包里面每一个 Is 分别代入表达式，用逗号隔开拼接。
+        例子：`Is... = 0,1,2`
+        展开之后直接变成：
+        (
+            detail::extract_one_param<std::tuple_element_t<0, args>>(meta),
+            detail::extract_one_param<std::tuple_element_t<1, args>>(meta),
+            detail::extract_one_param<std::tuple_element_t<2, args>>(meta)
+        );
+        逗号运算符规则：**从左往右依次执行每个函数，丢弃返回值，只执行副作用**
+        也就是依次调用三次 `extract_one_param`。*/
     }(std::make_index_sequence<traits::arity>{});
-    /*}(std::make_index_sequence<traits::arity>{});
-    这个写法容易让人困惑。实际上它就是：
-    定义一个 Lambda，然后立即调用它。
-    例如普通 Lambda：
-    auto func = []() {
-        std::cout << "Hello\n";
-    };
+    /*`std::make_index_sequence<N>{}` 会生成一个类型 `std::index_sequence<0,1,...,N-1>`
+    假设 `traits::arity = 3` → 生成 `index_sequence<0,1,2>`
+    把这个临时对象传给上面的 lambda，编译器就推导出：`Is... = 0,1,2`
 
-    func();
-
-    也可以直接写成：
-    []() {
-        std::cout << "Hello\n";
-    }();
-
-    Talos 这里也是一样：
-    [&]<std::size_t... Is>(
-        std::index_sequence<Is...>
-    ) {
-        // 提取参数元数据
-    }(std::make_index_sequence<traits::arity>{});
-    只不过它不是普通 Lambda，而是带模板参数的泛型 Lambda。
-    传入的：std::make_index_sequence<traits::arity>{}
-    负责告诉它需要处理哪些索引。*/
+    👉 等价伪代码：
+    template<size_t... Is>
+    void lambda_func(std::index_sequence<Is...>)
+    {
+        (detail::extract_one_param<std::tuple_element_t<Is, args>>(meta), ...);
+    }
+    // 立刻调用
+    lambda_func(std::index_sequence<0,1,2>{});
+    */
     return meta;
 }
 

@@ -42,6 +42,7 @@ namespace fs = std::filesystem;
 // 每个用例前后必须清理残留文件，避免上一次异常退出留下的旧内存污染
 // ============================================================================
 static void cleanup_shm_files() {
+    // fs::remove：删除文件
     fs::remove(ipc::shm_path(ipc::SHM_NAME_META));
     fs::remove(ipc::shm_path(ipc::SHM_NAME_IMAGE_POOL));
 }
@@ -63,13 +64,16 @@ static void test_end_no_leak() {
 // 第一层：ShmRegion 文件式 mmap RAII
 // ============================================================================
 static void test_shm_region() {
+    // 先清理残留文件
     test_begin("1-ShmRegion 基础生命周期");
 
     // --- create：新建映射，内存应全部零初始化 ---
     auto created = ipc::ShmRegion::create("stage13_demo", 128);
     assert(created.has_value());
+    // ->size()：获取内存映射字节长度
     assert(created->size() == 128);
     assert(created->is_owner()); // 创建者持有所有权
+    // *bytes：获取内存映射起始地址，确保所有字节为0
     const auto* bytes = static_cast<const uint8_t*>(created->data());
     for (size_t i = 0; i < 128; ++i) {
         assert(bytes[i] == 0); // memset 清零，无脏数据
@@ -80,6 +84,7 @@ static void test_shm_region() {
     auto opened = ipc::ShmRegion::open("stage13_demo", 128);
     assert(opened.has_value());
     assert(!opened->is_owner()); // open 模式：消费者，析构不删文件
+    // 0xAB：写入第一个字节，确保可见性/测试双映射互相可见
     static_cast<uint8_t*>(created->data())[0] = 0xAB;
     assert(static_cast<const uint8_t*>(opened->data())[0] == 0xAB);
     static_cast<uint8_t*>(opened->data())[127] = 0xCD;
@@ -87,6 +92,7 @@ static void test_shm_region() {
     fmt::print("  [OK] 双映射 MAP_SHARED 写入互相可见\n");
 
     // --- 错误路径：NotFound（文件不存在）---
+    // 因为 create 时已创建文件里面的::open是没有就创建文件，open 里的::open() 是打开已存在的文件没有加创建权限
     const auto missing = ipc::ShmRegion::open("stage13_never_created", 64);
     assert(!missing.has_value());
     assert(missing.error() == ipc::ShmError::NotFound);
@@ -111,8 +117,8 @@ static void test_shm_region() {
     assert(src.has_value());
     const void* addr = src->data();
     auto dst = std::move(src); // 移动后：dst 接管 owner，src 变空壳
-    assert(dst->is_owner());
-    assert(dst->data() == addr);
+    assert(dst->is_owner());// dst 持有所有权
+    assert(dst->data() == addr);// dst 持有 src 的内存映射地址
     dst = std::unexpected(ipc::ShmError::OpenFailed); // 新 owner 析构 → 删文件
     assert(!fs::exists(ipc::shm_path("stage13_move")));
     fmt::print("  [OK] move 转移所有权并正确清理\n");
@@ -172,6 +178,13 @@ static void test_triple_buffer() {
 // ============================================================================
 // 第三层：ShmClient 全链路（create 生产者视角 + 原始映射篡改模拟异常）
 // ============================================================================
+/*-函数加static 只能在本 .c 文件调用 foo
+- 其他 `.c` 就算 extern 也找不到这个函数
+- 不同文件可以有同名 `static void foo()`，互不冲突，不会重定义报错
+> 不加 static 的普通函数：默认是外部链接，整个工程全局可见，符号会放到符号表，别的文件可以直接调用，同名就链接冲突。
+2. 不影响生命周期！
+static 修饰函数 ≠ 函数变成静态存储，函数本身代码本来就在代码段；
+⚠️ 别和 static 修饰**局部变量**搞混：*/
 static void test_shm_client() {
     test_begin("3-ShmClient 全链路");
 
