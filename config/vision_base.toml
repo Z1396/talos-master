@@ -5,7 +5,7 @@
 # TensorRT：NVIDIA GPU加速推理（Jetson Orin/Xavier/台式RTX）
 # Axera：爱芯AX650嵌入式NPU专用模型推理
 backend_type = "OnnxRuntime"  # Options: "Traditional", "OnnxRuntime", "TensorRT", "Axera"
-detect_color = "Red"          # 敌方装甲颜色：Red / Blue，二值化阈值自动匹配红蓝通道
+detect_color = "Blue"          # 敌方装甲颜色：Red / Blue，二值化阈值自动匹配红蓝通道
 capabilities = ["Armor"]       # 当前启用识别任务：Armor装甲板、Rune大符、Ldm小符、Quanta  (Foxglove高速视频流可视化推流)
 
 # ====================== [quanta_filter] 图像预处理流水线 ======================
@@ -132,7 +132,7 @@ openvino_device = "GPU"                # OpenVINO设备：GPU/CPU/AUTO，空则�
 # backend_type = "TensorRT" 生效，Jetson Orin/Xavier/台式RTX专用
 [tensor_rt]  # ◈ 表07·AI推理后端·TensorRT（NVIDIA GPU/Jetson专用）
 model_path = "models/best_fp16.onnx"          # 原始ONNX模型（编译引擎用）
-engine_path = "models/best_fp16_sm87_fp16.engine" # 预编译TRT引擎文件，跳过编译加速启动
+engine_path = "models/best_fp16_sm87_fp16.engine" # 仅 sm87/Ampere 适用；其他 GPU 必须删换引擎并由 ONNX 重建
 engine_cache_dir = "/tmp/tensorrt_cache"     # 引擎缓存目录
 device_id = 0                                 # 使用第0号GPU卡
 num_streams = 2                               # CUDA并行流数量，多帧并行推理

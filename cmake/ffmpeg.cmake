@@ -1,6 +1,19 @@
 include_guard(GLOBAL)
 
-option(TALOS_PREFER_BTBN_FFMPEG "Prefer the latest shared FFmpeg build from BtbN before falling back to system pkg-config" ON)
+option(TALOS_PREFER_BTBN_FFMPEG "Prefer a digest-pinned BtbN FFmpeg cache before falling back to system pkg-config" ON)
+
+# BtbN latest 是滚动资产，不能作为不可变版本。此摘要对应本机已核对的
+# 2026-12-03 之前的 x86_64 缓存；更新时必须显式审查并通过 CACHE 变量覆盖。
+if(NOT DEFINED TALOS_BTBN_FFMPEG_ARCHIVE_SHA256)
+    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        set(_talos_btbn_default_sha256
+            "66fd84c5d6ff16dff053ccac488427d3e4de6539fd9e69ceb60e236d80083714")
+    else()
+        set(_talos_btbn_default_sha256 "")
+    endif()
+    set(TALOS_BTBN_FFMPEG_ARCHIVE_SHA256 "${_talos_btbn_default_sha256}" CACHE STRING
+        "Required SHA-256 for the BtbN FFmpeg archive; empty disables BtbN")
+endif()
 
 function(_talos_ffmpeg_cache_dir out_dir)
     set(${out_dir} "${CMAKE_SOURCE_DIR}/3dparty" PARENT_SCOPE)
@@ -45,65 +58,6 @@ function(_talos_ffmpeg_find_root extracted_dir out_root)
     endforeach ()
 
     set(${out_root} "" PARENT_SCOPE)
-endfunction()
-
-function(_talos_ffmpeg_download_latest_checksum asset_name out_checksum)
-    set(_checksums_url "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256")
-    _talos_ffmpeg_cache_dir(_cache_dir)
-    set(_checksums_path "${_cache_dir}/btbn-ffmpeg-checksums.sha256")
-    set(_checksums_tmp_path "${_checksums_path}.tmp")
-
-    file(MAKE_DIRECTORY "${_cache_dir}")
-
-    file(DOWNLOAD
-        "${_checksums_url}"
-        "${_checksums_tmp_path}"
-        STATUS _download_status
-        LOG _download_log
-        INACTIVITY_TIMEOUT 60
-        TIMEOUT 300)
-
-    list(GET _download_status 0 _download_code)
-    if (_download_code EQUAL 0)
-        file(REMOVE "${_checksums_path}")
-        file(RENAME "${_checksums_tmp_path}" "${_checksums_path}")
-    else ()
-        file(REMOVE "${_checksums_tmp_path}")
-        message(WARNING
-            "Failed to download BtbN FFmpeg checksums from ${_checksums_url}; "
-            "falling back to system FFmpeg.\n${_download_log}")
-        set(${out_checksum} "" PARENT_SCOPE)
-        return()
-    endif ()
-
-    file(STRINGS "${_checksums_path}" _checksum_lines)
-    foreach(_line IN LISTS _checksum_lines)
-        string(FIND "${_line}" "${asset_name}" _asset_pos)
-        if (_asset_pos LESS 0)
-            continue()
-        endif ()
-
-        string(REGEX MATCH "^([0-9A-Fa-f]+)[ \t]+" _hash_match "${_line}")
-        if (_hash_match)
-            set(_parsed_hash "${CMAKE_MATCH_1}")
-            string(LENGTH "${_parsed_hash}" _parsed_hash_length)
-            if (_parsed_hash_length EQUAL 64)
-                set(${out_checksum} "${_parsed_hash}" PARENT_SCOPE)
-                return()
-            endif ()
-        endif ()
-
-        message(WARNING
-            "Found a checksum entry for ${asset_name}, but could not parse its SHA256 value; "
-            "falling back to system FFmpeg.")
-        set(${out_checksum} "" PARENT_SCOPE)
-        return()
-    endforeach ()
-
-    message(WARNING
-        "BtbN FFmpeg checksums did not contain an entry for ${asset_name}; "
-        "falling back to system FFmpeg.")
-    set(${out_checksum} "" PARENT_SCOPE)
 endfunction()
 
 function(_talos_ffmpeg_extract_archive archive_path archive_hash out_root)
@@ -154,6 +108,11 @@ function(_talos_ffmpeg_extract_archive archive_path archive_hash out_root)
 endfunction()
 
 function(_talos_try_btbn_ffmpeg out_root)
+    if(NOT TALOS_BTBN_FFMPEG_ARCHIVE_SHA256)
+        message(STATUS "BtbN FFmpeg disabled: no reviewed TALOS_BTBN_FFMPEG_ARCHIVE_SHA256; using system FFmpeg")
+        set(${out_root} "" PARENT_SCOPE)
+        return()
+    endif()
     _talos_ffmpeg_btbn_asset(_archive_url _archive_name)
     if (NOT _archive_url)
         message(WARNING
@@ -170,7 +129,12 @@ function(_talos_try_btbn_ffmpeg out_root)
         file(SIZE "${_cache_archive}" _cache_archive_size)
         if (_cache_archive_size GREATER 0)
             file(SHA256 "${_cache_archive}" _cached_hash)
-            message(STATUS "Using cached BtbN FFmpeg archive: ${_cache_archive}")
+            if(NOT _cached_hash STREQUAL TALOS_BTBN_FFMPEG_ARCHIVE_SHA256)
+                message(WARNING "BtbN cache SHA-256 mismatch; falling back to system FFmpeg")
+                set(${out_root} "" PARENT_SCOPE)
+                return()
+            endif()
+            message(STATUS "Using SHA-256-verified BtbN FFmpeg cache: ${_cache_archive}")
             _talos_ffmpeg_extract_archive("${_cache_archive}" "${_cached_hash}" _ffmpeg_root)
             set(${out_root} "${_ffmpeg_root}" PARENT_SCOPE)
             return()
@@ -181,11 +145,8 @@ function(_talos_try_btbn_ffmpeg out_root)
         file(REMOVE "${_cache_archive}")
     endif ()
 
-    _talos_ffmpeg_download_latest_checksum("${_archive_name}" _expected_hash)
-    if (NOT _expected_hash)
-        set(${out_root} "" PARENT_SCOPE)
-        return()
-    endif ()
+    # 不直接信任 latest 的在线 checksums：只接受审查时固定的摘要。
+    set(_expected_hash "${TALOS_BTBN_FFMPEG_ARCHIVE_SHA256}")
 
     file(MAKE_DIRECTORY "${_cache_dir}")
     set(_download_tmp "${_cache_archive}.tmp")

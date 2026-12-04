@@ -19,6 +19,7 @@
 #include "L4_planning/control_intent.hpp"
 #include "L5_weapon/config.hpp"
 #include "L5_weapon/enhanced/trajectory_optimizer.hpp"
+#include "L5_weapon/enhanced/weapon_safety.hpp"
 #include "L5_weapon/fire_control.hpp"
 #include "L5_weapon/fire_decision.hpp"
 #include "core/channel_topics.hpp"
@@ -27,6 +28,7 @@
 #include "scheduler/scheduler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -278,22 +280,41 @@ void register_enhanced_weapon_system(talos::Scheduler& scheduler, L5Config&& con
         "enhanced_weapon_control",
         // lambda捕获：系统私有持久状态，仅本system可以访问
         // optimizer：MPC优化器共享指针；trajectory_cfg：弹道参考配置；fire_cfg：开火判定参数
-        [optimizer, trajectory_cfg, fire_cfg = config.fire_decision, mpc_enabled](
+        [optimizer, trajectory_cfg, fire_cfg = config.fire_decision, mpc_enabled,
+         intent_timeout_s = config.mpc_weapon.intent_timeout_s,
+         trajectory_timeout_s = config.mpc_weapon.reference_age_threshold_s,
+         last_intent_ns = std::make_shared<std::atomic<uint64_t>>(0),
+         timeout_hold_sent = std::make_shared<std::atomic<bool>>(false)](
             // 输入SPMC通道：接收L4瞄准输出的控制意图
             talos::spmc<fcs::L4::ControlIntent, ControlIntentChannelTopic> intent_in,
             // 全局资源：fast_tf坐标变换缓存，查询云台当前姿态
             talos::res<fast_tf::CoordinateSystem> tf_buffer,
             // 输出SPMC通道：输出最终武器指令，下发给L1硬件层
             talos::spmc_mut<WeaponCommand, WeaponCommandChannelTopic> weapon_out) mutable {
-            // 读取SPMC通道最新控制意图，非阻塞读取
+            const uint64_t now = fcs::clock::now_ns();
             auto intent = intent_in.read();
-            // 没有收到L4下发的新意图，本帧直接退出，不输出指令
+
             if (!intent) {
+                const uint64_t last_ns = last_intent_ns->load(std::memory_order_relaxed);
+                if (last_ns != 0
+                    && !intent_timestamp_fresh(last_ns, now, intent_timeout_s)
+                    && !timeout_hold_sent->exchange(true, std::memory_order_relaxed)) {
+                    weapon_out.write(make_safe_hold_command(now, kSafetyReasonNoFreshIntent));
+                }
                 return;
             }
 
-            // 获取当前系统时间，单位纳秒
-            const uint64_t now = fcs::clock::now_ns();
+            const auto intent_timestamp = std::visit(
+                [](const auto& value) { return value.timestamp_ns; }, *intent);
+            if (!intent_timestamp_fresh(intent_timestamp, now, intent_timeout_s)) {
+                weapon_out.write(make_safe_hold_command(
+                    now, intent_timestamp == 0 ? kSafetyReasonInvalidTimestamp
+                                               : kSafetyReasonStaleIntent));
+                return;
+            }
+
+            last_intent_ns->store(now, std::memory_order_relaxed);
+            timeout_hold_sent->store(false, std::memory_order_relaxed);
 
             // std::visit + overloaded：C++变体std::visit多路分发
             // ControlIntent是std::variant，可以存放 TrackCommand / ShotCommand / HoldCommand
@@ -304,6 +325,13 @@ void register_enhanced_weapon_system(talos::Scheduler& scheduler, L5Config&& con
                     // 分支1：TrackCommand 持续跟踪模式（打移动装甲目标主要走这里）
                     // ==============================================
                     [&](const L4::TrackCommand& cmd) {
+                        if (!intent_timestamp_fresh(
+                                cmd.timestamp_ns, now, trajectory_timeout_s)) {
+                            weapon_out.write(
+                                make_safe_hold_command(now, kSafetyReasonStaleTrajectory));
+                            return;
+                        }
+
                         // 步骤1：生成武器指令。
                         // Daedalus 联调优先保证指令率稳定：mpc_weapon.enabled=false 时跳过 MPC，
                         // 直接使用 L4 参考轨迹中心点，避免 MPC 偶发长阻塞（统计里见过 388ms）。
@@ -329,6 +357,9 @@ void register_enhanced_weapon_system(talos::Scheduler& scheduler, L5Config&& con
                             // 步骤4：应用【开火门fire‑gate】逻辑
                             // 判断：云台实际角度与瞄准解角度偏差是否小于阈值；角度误差大就禁止开火
                             wc = apply_track_fire_gate(wc, cmd, trajectory_cfg, fire_cfg, y, p);
+                            if (!weapon_aim_finite(wc)) {
+                                invalidate_for_safety(wc, kSafetyReasonInvalidAim);
+                            }
 
                             // 开火门诊断日志：约5Hz，输出实际角误差与门限，
                             // 用于判断“移动目标打不出子弹”到底是跟踪误差还是门限太紧。
@@ -354,6 +385,9 @@ void register_enhanced_weapon_system(talos::Scheduler& scheduler, L5Config&& con
                                     cmd.target_bearing_yaw * kRadToDeg,
                                     cmd.has_target_bearing);
                             }
+                        } else {
+                            invalidate_for_safety(wc, kSafetyReasonTfUnavailable);
+                            SPDLOG_ERROR("Gimbal transform lookup failed: {}", tf.error());
                         }
 
                         // 换目标/重新捕获保护：参考角跳变或指令断流时，
@@ -415,8 +449,11 @@ void register_enhanced_weapon_system(talos::Scheduler& scheduler, L5Config&& con
                             };
                             // 执行开火门校验，角度偏差过大关闭开火输出
                             wc = fire_gate(wc, fire_cfg, y, p, target);
+                            if (!weapon_aim_finite(wc)) {
+                                invalidate_for_safety(wc, kSafetyReasonInvalidAim);
+                            }
                         } else {
-                            // TF查询失败，打印错误日志
+                            invalidate_for_safety(wc, kSafetyReasonTfUnavailable);
                             SPDLOG_ERROR("Gimbal transform lookup failed: {}", tf.error());
                         }
 

@@ -96,7 +96,7 @@ ENABLE_TSAN="OFF"                  # TSAN 线程消毒器(线程竞态/死锁检
 ENABLE_TESTING="OFF"               # 单元测试编译&运行开关
 RUN_AFTER_BUILD="ON"               # 编译完成后是否自动运行程序
 VERBOSE="OFF"                      # CMake 详细编译日志开关
-REDACT_BUILD_OUTPUT="ON"           # 编译日志脱敏开关
+REDACT_BUILD_OUTPUT="ON"           # 二进制内源码绝对路径脱敏开关（不过滤终端日志）
 CROSS_COMPILE="OFF"                # 交叉编译开关（编译ARM嵌入式程序）
 GENERATOR="Ninja"                  # CMake 构建生成器：固定使用 Ninja（高速构建工具）
 BUILD_DIR="build"                  # 本地编译产物输出目录
@@ -481,6 +481,7 @@ configure_cmake() {
         "-DENABLE_ASAN=${ENABLE_ASAN}"
         "-DENABLE_TSAN=${ENABLE_TSAN}"
         "-DTALOS_BUILD_TESTING=${ENABLE_TESTING}"
+        "-DTALOS_REDACT_BUILD_PATHS=${REDACT_BUILD_OUTPUT}" # 消毒构建输出目录
         "${CMAKE_EXTRA_ARGS[@]}"           # 追加全局CMake参数
     )
 
@@ -766,7 +767,7 @@ main() {
     info "TSAN: ${ENABLE_TSAN}"
     info "Target: ${BUILD_TARGET} (ipc_bridge=${ENABLE_IPC_BRIDGE})"
     info "Run after build: ${RUN_AFTER_BUILD}"
-    info "Build log redaction: ${REDACT_BUILD_OUTPUT}"
+    info "Binary source-path redaction: ${REDACT_BUILD_OUTPUT}"
 
     # 根据系统分支执行平台配置
     case "$OS" in

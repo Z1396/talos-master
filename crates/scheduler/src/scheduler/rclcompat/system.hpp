@@ -411,7 +411,7 @@ public:
      * @brief 调度周期执行函数，消费pending_write标记
      * 原子交换清空待写标记，返回true代表存在消息需要处理
      */
-    bool run([[maybe_unused]] World& world) noexcept override {
+    bool run([[maybe_unused]] World& world) override {
         // 原子交换取出pending_write并置false，acq_rel同步读写
         return slot_->pending_write.exchange(false, std::memory_order_acq_rel);
     }
@@ -457,7 +457,7 @@ public:
      * 读取消息时自动创建CallbackContextScope，标记当前回调上下文
      * @return false 无持续任务，单次消费
      */
-    bool run([[maybe_unused]] World& world) noexcept override {
+    bool run([[maybe_unused]] World& world) override {
         // 无新消息直接返回
         if (!reader_.has_new()) {
             return false;

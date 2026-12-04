@@ -2,6 +2,7 @@ crate(
     NAME ipc
     TYPE INTERFACE
     DEPS
+        primitive
         opencv_core
         magic_enum
         fmt::fmt

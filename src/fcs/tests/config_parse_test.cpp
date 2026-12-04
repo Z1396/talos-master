@@ -186,7 +186,7 @@ TEST(ConfigParse, InlineHelpersAndFormattersBehaveAsExpected) {
     // 校验指针内匹配阈值与顶层vision.tracker()原值一致（包装转发逻辑校验）
     EXPECT_DOUBLE_EQ(tracker_ptr->robot.matcher_gate, vision.tracker().robot.matcher_gate);
     // 前哨目标卡尔曼滤波yaw日志系数校验
-    EXPECT_DOUBLE_EQ(tracker_ptr->outpost.model.yaw_log_k, 0.005);
+    EXPECT_DOUBLE_EQ(tracker_ptr->outpost.model.yaw_log_k, 0.0005);
 
     // ========== 图像量化降噪滤波模块完整参数校验 ==========
     EXPECT_TRUE(vision.quanta_filter.enable_denoise_luma);         // 开启亮度降噪
@@ -197,7 +197,7 @@ TEST(ConfigParse, InlineHelpersAndFormattersBehaveAsExpected) {
     EXPECT_EQ(vision.quanta_filter.denoise_chroma.kernel_size, 3); // 3x3色度核
     EXPECT_DOUBLE_EQ(vision.quanta_filter.denoise_chroma.sigma_x, 1.0);
     EXPECT_DOUBLE_EQ(vision.quanta_filter.denoise_chroma.sigma_y, 1.0);
-    EXPECT_TRUE(vision.quanta_filter.enable_luma_quantization);    // 亮度量化压缩开启
+    EXPECT_FALSE(vision.quanta_filter.enable_luma_quantization);   // 与 vision_base.toml 当前值一致
     EXPECT_EQ(vision.quanta_filter.luma_levels, 16);               // 亮度量化16阶
 
     // ========== 视频码率控制参数校验 ==========
@@ -205,6 +205,7 @@ TEST(ConfigParse, InlineHelpersAndFormattersBehaveAsExpected) {
     EXPECT_EQ(vision.quanta.target_bitrate, 45000); // 目标码率45000 kbps
     EXPECT_EQ(vision.quanta.min_bit_rate, 0);       // 码率下限无限制
     EXPECT_EQ(vision.quanta.max_bit_rate, 50000);   // 码率上限50000 kbps
+    EXPECT_EQ(vision.armor->onnx_runtime.openvino_device, "GPU");
 
     // ========== L5层级开火判定工具函数校验 is_on_target ==========
     // 误差极小，满足开火条件 fire=true

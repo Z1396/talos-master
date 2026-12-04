@@ -162,40 +162,36 @@ TEST(QuantaPacketQueue, SendsFrameQueuesPacketByPacket) {
 }
 
 /**
- * @brief 测试：队列帧缓冲深度限制（最多缓存最新5帧）
- * 推入6帧，仅保留后5帧，丢弃最早第1帧
+ * @brief 测试：队列帧缓冲深度限制，仅保留最新 kFrameBufferDepth 帧。
  */
-TEST(QuantaPacketQueue, BuffersLatestFiveFrameQueues) {
+TEST(QuantaPacketQueue, BuffersLatestFramesUpToConfiguredDepth) {
     quanta::QuantaPacketQueue queue;
+    const uint16_t depth = static_cast<uint16_t>(quanta::QuantaPacketQueue::kFrameBufferDepth);
+    const uint16_t total = static_cast<uint16_t>(depth + 1);
 
-    // 连续推入序列号1~6共6帧
-    for (uint16_t seq = 1; seq <= 6; ++seq) {
+    for (uint16_t seq = 1; seq <= total; ++seq) {
         auto frame = quanta::build_quanta_packets(make_encoded_packet(12, false), seq);
         ASSERT_TRUE(frame.has_value());
         EXPECT_TRUE(queue.push_frame(std::move(*frame)));
     }
 
-    // 一次性取出队列全部缓存帧
     auto packets = queue.take_all();
-    // 缓冲深度kFrameBufferDepth=5，仅保留5帧
     ASSERT_EQ(packets.size(), quanta::QuantaPacketQueue::kFrameBufferDepth);
-    // 丢弃seq=1，剩余seq=2,3,4,5,6
+    // 丢弃 seq=1，保留 2..depth+1。
     for (size_t i = 0; i < packets.size(); ++i) {
         EXPECT_EQ(packets[i].seq, static_cast<uint16_t>(i + 2));
     }
 
-    // 统计校验：入队6帧，出队5个分片
     const auto stats = queue.stats();
-    EXPECT_EQ(stats.frames_enqueued, 6U);
+    EXPECT_EQ(stats.frames_enqueued, total);
     EXPECT_EQ(stats.packets_dequeued, quanta::QuantaPacketQueue::kFrameBufferDepth);
 }
 
 /**
- * @brief 测试：超过最大分片数的超大帧直接丢弃
- * 规则：单帧拆分后分片数>6则push_frame返回false并丢弃
+ * @brief 测试：超过显式分片上限的超大帧直接丢弃。
  */
-TEST(QuantaPacketQueue, DropsFramesLargerThanSixPackets) {
-    quanta::QuantaPacketQueue queue;
+TEST(QuantaPacketQueue, DropsFramesLargerThanConfiguredPacketLimit) {
+    quanta::QuantaPacketQueue queue(6);
     // 普通帧：1个分片，seq=8
     auto previous  = quanta::build_quanta_packets(make_encoded_packet(12, false), 8);
     // 超大码流：MAX_PAYLOAD*7，拆分7个分片，超限丢弃

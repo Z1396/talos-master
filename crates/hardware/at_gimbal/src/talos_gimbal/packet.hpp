@@ -110,12 +110,12 @@ struct SendVisionData {
     HeaderFrame header;
     struct {
         bool fire_advice;      // 开火建议标志：true允许开火，false禁止开火
-        float target_yaw;      // 目标预测偏航角 rad
-        float target_pitch;    // 目标预测俯仰角 rad
-        float ref_yaw_v;      // 偏航角速度前馈
-        float ref_pitch_v;    // 俯仰角速度前馈
-        float ref_yaw_a;      // 偏航角加速度前馈
-        float ref_pitch_a;    // 俯仰角加速度前馈
+        float target_yaw;      // 目标预测偏航角，度（°）
+        float target_pitch;    // 目标预测俯仰角，度（°）；下发前按云台方向约定取负
+        float ref_yaw_v;      // 偏航角速度前馈，度/秒
+        float ref_pitch_v;    // 俯仰角速度前馈，度/秒；下发前取负
+        float ref_yaw_a;      // 偏航角加速度前馈，度/秒²
+        float ref_pitch_a;    // 俯仰角加速度前馈，度/秒²；下发前取负
         float distance;       // 目标距离 m
     } data;
     uint8_t eof;
@@ -127,7 +127,7 @@ static_assert(sizeof(bool) == sizeof(uint8_t));
 struct SendSimpleVisionData {
     HeaderFrame header;                                 // 0x04
     struct {
-        float target_yaw; // 仅输出目标水平偏航角
+        float target_yaw; // 仅输出目标水平偏航角，度（°）
     } data;
     uint8_t eof;
 };

@@ -21,6 +21,7 @@
 // FFmpeg C语言底层API，extern C消除C++名称修饰冲突
 extern "C" {
 #include <libavcodec/avcodec.h>        // 编码器、AVCodecContext、AVPacket、AVFrame编码核心接口
+#include <libavutil/version.h>         // LIBAVUTIL_VERSION_INT，兼容旧版 FFmpeg
 #include <libavfilter/buffersink.h>    // 滤镜图输出接收器
 #include <libavfilter/buffersrc.h>     // 滤镜图输入源
 #include <libavutil/avutil.h>          // 基础工具：错误码解析、AVRational时间基
@@ -30,6 +31,25 @@ extern "C" {
 
 namespace quanta {
 namespace { // 匿名命名空间，内部工具函数仅当前编译单元可见，不对外暴露
+
+// HEVC 主配置文件，旧版 FFmpeg 未定义，需兼容处理。
+// FFmpeg 6.1 引入，旧版使用 FF_PROFILE_HEVC_MAIN 兼容处理
+#if !defined(AV_PROFILE_HEVC_MAIN)
+#define AV_PROFILE_HEVC_MAIN FF_PROFILE_HEVC_MAIN
+#endif
+
+// AV_FRAME_FLAG_KEY 在 FFmpeg 6.1 引入；旧版使用 key_frame 字段。
+inline void set_frame_key_flag(AVFrame* frame, bool key) {
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 29, 0)
+    if (key) {
+        frame->flags |= AV_FRAME_FLAG_KEY;
+    } else {
+        frame->flags &= ~AV_FRAME_FLAG_KEY;
+    }
+#else
+    frame->key_frame = key ? 1 : 0;
+#endif
+}
 
 /**
  * @brief 分辨率适配工具：等比缩放原图尺寸，限制输出不超过max_w/max_h，强制输出宽高为偶数
@@ -697,11 +717,10 @@ private:
      */
     std::expected<void, std::string> encode_filtered_frame(AVFrame* frame, bool force_keyframe) {
         // 标记强制关键帧
+        set_frame_key_flag(frame, force_keyframe);
         if (force_keyframe) {
-            frame->flags |= AV_FRAME_FLAG_KEY;
             frame->pict_type = AV_PICTURE_TYPE_I;
         } else {
-            frame->flags &= ~AV_FRAME_FLAG_KEY;
             frame->pict_type = AV_PICTURE_TYPE_NONE;
         }
         // 帧送入编码器

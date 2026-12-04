@@ -13,6 +13,7 @@
 #include <atomic>  // 原子变量：线程安全标记，无锁跨线程通信
 #include <chrono>  // 时间戳、时长计算，用于计时、休眠
 #include <csignal> // 操作系统信号捕获（Ctrl+C、进程终止信号）
+#include <cstdlib> // EXIT_SUCCESS / EXIT_FAILURE
 #include <thread>  // 标准线程库，创建独立监听线程
 #include <variant> // 变体类型，用于区分不同后端硬件配置
 
@@ -235,9 +236,13 @@ int main() {
     // 调度器异常退出：打印致命日志
     if (!result) {
         SPDLOG_CRITICAL("run scheduler: {}", result.error());
+        if (result.error() == talos::SchedulerError::SystemException) {
+            SPDLOG_CRITICAL("system exception: {}", scheduler.last_system_error());
+        }
+        return EXIT_FAILURE;
     }
 
-    return 0;
+    return EXIT_SUCCESS;
 }
 
 #endif

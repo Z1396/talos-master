@@ -207,6 +207,11 @@ auto load_robot_extrinsic_config(std::string_view robot)
         return std::unexpected(
             "entry config: capturer.output_dir is required when capturer.enabled=true");
     }
+    if (launch.foxglove.transport == FoxgloveTransport::Mcap
+        && launch.foxglove.mcap_path.empty()) {
+        return std::unexpected(
+            "entry config: foxglove.mcap_path is required when foxglove.transport=\"Mcap\"");
+    }
 
     // ========== 4. 加载 & 合并 视觉配置 ==========
     // 拼接视觉差异化配置路径：config/vision/{视觉名}.toml    preset.vision.get()获取视觉方案名称

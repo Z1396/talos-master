@@ -143,29 +143,23 @@ inline constexpr double kFixedRuneSpeed = std::numbers::pi / 3.0;
  * @param delta_angles 角度差数组
  * @return 最优装甲板ID
  */
+template <size_t N>
 [[nodiscard]] int pick_best_by_min_delta(
-    const std::vector<int>& candidates, const std::vector<double>& delta_angles) noexcept {
-    // 如果候选列表为空，返回0
-    if (candidates.empty()) {
-        return 0;
-    }
+    const std::array<double, N>& delta_angles, double front_window, bool only_front_window) noexcept {
+    int best = -1;
+    double best_abs = std::numeric_limits<double>::infinity();
 
-    // 初始最优为第一个候选
-    int best        = candidates.front();
-    // 初始最优角度差绝对值
-    double best_abs = std::abs(delta_angles[static_cast<size_t>(best)]);
-    // 遍历所有候选
-    for (const int id : candidates) {
-        // 当前候选的角度差绝对值
-        const double value = std::abs(delta_angles[static_cast<size_t>(id)]);
-        // 如果更小，更新最优
+    for (size_t id = 0; id < N; ++id) {
+        const double value = std::abs(delta_angles[id]);
+        if (only_front_window && value > front_window) {
+            continue;
+        }
         if (value < best_abs) {
-            best     = id;
+            best = static_cast<int>(id);
             best_abs = value;
         }
     }
-    // 返回最优装甲板ID
-    return best;
+    return best < 0 ? 0 : best;
 }
 
 /**
@@ -191,24 +185,6 @@ inline constexpr double kFixedRuneSpeed = std::numbers::pi / 3.0;
  * @param front_window 前向窗口半径（弧度）
  * @return 过滤后的装甲板ID列表
  */
-[[nodiscard]] std::vector<int> filter_front_window(
-    const std::vector<int>& candidates, const std::vector<double>& delta_angles,
-    double front_window) {
-    // 创建过滤结果列表
-    std::vector<int> filtered;
-    // 预分配空间
-    filtered.reserve(candidates.size());
-    // 遍历所有候选
-    for (const int id : candidates) {
-        // 如果角度差在窗口内，加入结果
-        if (std::abs(delta_angles[static_cast<size_t>(id)]) <= front_window) {
-            filtered.push_back(id);
-        }
-    }
-    // 返回过滤结果
-    return filtered;
-}
-
 /**
  * @brief 构建装甲板角度差数组
  *
@@ -220,18 +196,12 @@ inline constexpr double kFixedRuneSpeed = std::numbers::pi / 3.0;
  * @return 角度差数组
  */
 template <size_t N>
-[[nodiscard]] std::vector<double>
-    build_delta_angles(const std::array<Eigen::Vector4d, N>& armor_poses, double center_yaw) {
-    // 创建角度差数组
-    std::vector<double> deltas;
-    // 预分配空间
-    deltas.reserve(N);
-    // 遍历所有装甲板位姿
-    for (const auto& pose : armor_poses) {
-        // 计算归一化角度差（装甲板yaw - 车身中心yaw）
-        deltas.push_back(normalize_angle(pose[3] - center_yaw));
+[[nodiscard]] std::array<double, N>
+    build_delta_angles(const std::array<Eigen::Vector4d, N>& armor_poses, double center_yaw) noexcept {
+    std::array<double, N> deltas{};
+    for (size_t i = 0; i < N; ++i) {
+        deltas[i] = normalize_angle(armor_poses[i][3] - center_yaw);
     }
-    // 返回角度差数组
     return deltas;
 }
 
@@ -265,37 +235,38 @@ template <size_t N>
         return 0;
     }
 
-    // 构建角度差数组
-    const std::vector<double> delta_angles = build_delta_angles(armor_poses, center_yaw);
+    const auto delta_angles = build_delta_angles(armor_poses, center_yaw);
+    const double front_window = front_window_rad(config);
+    const auto preferred = sanitize_preferred(context.preferred_armor_id, armors_num);
 
-    // 创建所有装甲板ID列表
-    std::vector<int> all_ids;
-    // 预分配空间
-    all_ids.reserve(armors_num);
-    // 填充ID列表
-    for (int i = 0; i < armors_num; ++i) {
-        all_ids.push_back(i);
+    if (preferred.has_value()
+        && std::abs(delta_angles[static_cast<size_t>(*preferred)]) <= front_window) {
+        return *preferred;
     }
 
-    // 过滤前向窗口内的候选装甲板
-    const auto candidates = filter_front_window(all_ids, delta_angles, front_window_rad(config));
-    // 清洗偏好装甲板ID
-    const auto preferred  = sanitize_preferred(context.preferred_armor_id, armors_num);
-    // 如果候选列表非空
-    if (!candidates.empty()) {
-        // 如果偏好ID存在且在候选中，返回偏好ID
-        if (preferred.has_value()
-            && std::find(candidates.begin(), candidates.end(), *preferred) != candidates.end()) {
-            return *preferred;
+    const int best_front = pick_best_by_min_delta(delta_angles, front_window, true);
+    const double best_abs = std::abs(delta_angles[static_cast<size_t>(best_front)]);
+    if (best_abs <= front_window) {
+        if constexpr (N >= 2) {
+            // 双板模式存在明确上下层高度差时，优先前向窗口内的高层装甲（奇数 ID）；
+            // 没有可见高层时仍使用最小角差结果。
+            const double height_delta = armor_poses[1][2] - armor_poses[0][2];
+            const bool high_layer_pair = context.phase == ArmorAimPhase::WholeCarPair
+                                      && !is_outpost && std::isfinite(height_delta)
+                                      && height_delta > 0.05;
+            if (high_layer_pair) {
+                for (size_t id = 1; id < N; id += 2) {
+                    if (std::abs(delta_angles[id]) <= front_window) {
+                        return static_cast<int>(id);
+                    }
+                }
+            }
         }
-        // 否则返回候选中的最小角度差装甲板
-        return pick_best_by_min_delta(candidates, delta_angles);
+        return best_front;
     }
 
-    // 忽略前哨站标记（预留参数）
     (void)is_outpost;
-    // 前向窗口内无候选，从所有装甲板中选择最小角度差
-    return pick_best_by_min_delta(all_ids, delta_angles);
+    return pick_best_by_min_delta(delta_angles, front_window, false);
 }
 
 /**
@@ -602,8 +573,24 @@ std::expected<TargetPrediction, std::string> Aimer::aim_generic(
     // 任意最优的预测结果
     PredictedAimPoint any_best       = {};
 
+    constexpr bool kHasHeightLayers = requires(const TargetType& state) {
+        state.z1;
+        state.position.z();
+    };
+    bool high_layer_pair = false;
+    if constexpr (kHasHeightLayers) {
+        const double height_delta = target.z1 - target.position.z();
+        high_layer_pair = context.phase == ArmorAimPhase::WholeCarPair && armors_num >= 2
+                       && std::isfinite(height_delta) && height_delta > 0.05;
+    }
+
     // 遍历所有装甲板
     for (int armor_id = 0; armor_id < armors_num; ++armor_id) {
+        const double coarse_abs_delta =
+            high_layer_pair
+                ? std::abs(
+                      predict_aim_point(target, total_delay, context, muzzle, armor_id).delta_angle)
+                : 0.0;
         // 精化该装甲板的预测时间
         const double candidate_time = refine_total_prediction_time(armor_id);
         // 预测该装甲板的瞄准点
@@ -617,8 +604,10 @@ std::expected<TargetPrediction, std::string> Aimer::aim_generic(
             any_best      = candidate;
             any_best_time = candidate_time;
         }
-        // 如果角度差超出前向窗口，跳过
-        if (abs_delta > front_window) {
+        // 普通模式按飞行时间修正后的角差判定；WholeCarPair 的高层资格按粗相位判定，
+        // 避免慢速弹的长时间外推使高层板失去候选资格。
+        const double window_delta = high_layer_pair ? coarse_abs_delta : abs_delta;
+        if (window_delta > front_window) {
             continue;
         }
         // 如果是偏好装甲板
@@ -627,8 +616,13 @@ std::expected<TargetPrediction, std::string> Aimer::aim_generic(
             preferred_pred = candidate;
             preferred_time = candidate_time;
         }
-        // 更新前向窗口最优
-        if (!has_front_best || abs_delta < std::abs(front_best.delta_angle)) {
+        // 更新前向窗口最优；WholeCarPair 有高度差时高层（奇数 ID）优先。
+        const bool higher_layer_wins = high_layer_pair && (armor_id % 2 == 1)
+                                    && (!has_front_best || front_best.armor_id % 2 == 0);
+        if (!has_front_best || higher_layer_wins
+            || (!high_layer_pair && abs_delta < std::abs(front_best.delta_angle))
+            || (high_layer_pair && (armor_id % 2 == front_best.armor_id % 2)
+                && abs_delta < std::abs(front_best.delta_angle))) {
             has_front_best  = true;
             front_best      = candidate;
             front_best_time = candidate_time;
@@ -650,8 +644,11 @@ std::expected<TargetPrediction, std::string> Aimer::aim_generic(
     output.flying_time             = total_prediction_time - total_delay;
     // 记录选中装甲板ID
     output.selected_armor_id       = predicted.armor_id;
-    // 记录粗略选中装甲板ID
-    output.rough_selected_armor_id = predicted.armor_id;
+    // 粗选只补偿系统延迟，供 ROI/调试使用；精选使用飞行时间迭代后的最终相位。
+    // 两者允许不同，不能简单复制最终 ID。
+    const PredictedAimPoint rough_predicted =
+        predict_aim_point(target, total_delay, context, muzzle, std::nullopt);
+    output.rough_selected_armor_id = rough_predicted.armor_id;
 
     // 计算云台瞄准角度
     auto aim_angles =

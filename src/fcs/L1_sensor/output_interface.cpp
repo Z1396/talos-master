@@ -33,7 +33,20 @@ namespace fcs::L1 {
 namespace {
 // 弧度转角度系数 180/π
 constexpr double kRadToDeg = 180.0 / M_PI;
-} // 匿名常量命名空间
+}  // namespace
+
+[[nodiscard]] bool valid_weapon_output(const L5::WeaponCommand& cmd) noexcept {
+    // std::isfinite 检查数值是否有限，避免无效值
+    const bool finite_pose = std::isfinite(cmd.yaw) && std::isfinite(cmd.pitch)
+                          && std::isfinite(cmd.yaw_vel) && std::isfinite(cmd.pitch_vel)
+                          && std::isfinite(cmd.yaw_accel) && std::isfinite(cmd.pitch_accel);
+    if (!finite_pose) {
+        return false;
+    }
+
+    // 距离无效时禁止任何开火建议，避免上层默认值或降级值被下位机解释为有效目标。
+    return !cmd.fire || (std::isfinite(cmd.distance) && cmd.distance >= 0.0);
+}
 
 // ============================================================================
 // IpcOutput 共享内存输出实现（多进程仿真，下发指令到其他进程）
@@ -290,6 +303,10 @@ OutputInterface::OutputInterface(OutputMode mode) noexcept
  * std::visit 遍历variant内部存储的输出类型，调用对应send()
  */
 void OutputInterface::send(const L5::WeaponCommand& cmd) noexcept {
+    if (!valid_weapon_output(cmd)) [[unlikely]] {
+        SPDLOG_ERROR("refusing invalid weapon output: fire={} distance={}", cmd.fire, cmd.distance);
+        return;
+    }
     std::visit([&cmd](auto& output) { output.send(cmd); }, mode_);
 }
 

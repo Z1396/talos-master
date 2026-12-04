@@ -74,8 +74,8 @@ namespace {
     }
 
     // 检查图像中心距离是否有效
-    const bool lhs_has_finite = std::isfinite(lhs.tracker.last_image_center_distance_px);
-    const bool rhs_has_finite = std::isfinite(rhs.tracker.last_image_center_distance_px);
+    const bool lhs_has_finite = std::isfinite(lhs.tracker->last_image_center_distance_px);
+    const bool rhs_has_finite = std::isfinite(rhs.tracker->last_image_center_distance_px);
 
     // 有效值优先于无效值
     if (lhs_has_finite != rhs_has_finite) {
@@ -84,13 +84,13 @@ namespace {
 
     // 如果都有有效值，距离越小越好
     if (lhs_has_finite
-        && lhs.tracker.last_image_center_distance_px != rhs.tracker.last_image_center_distance_px) {
-        return lhs.tracker.last_image_center_distance_px
-             < rhs.tracker.last_image_center_distance_px;
+        && lhs.tracker->last_image_center_distance_px != rhs.tracker->last_image_center_distance_px) {
+        return lhs.tracker->last_image_center_distance_px
+             < rhs.tracker->last_image_center_distance_px;
     }
 
     // 最后比较观测时间（越晚越好）
-    return lhs.tracker.last_observation_timestamp_ns > rhs.tracker.last_observation_timestamp_ns;
+    return lhs.tracker->last_observation_timestamp_ns > rhs.tracker->last_observation_timestamp_ns;
 }
 
 /**
@@ -109,8 +109,8 @@ namespace {
     const ArmorTargetDeciderCandidate& lhs, const ArmorTargetDeciderCandidate& rhs) noexcept
     -> bool {
     // 检查图像中心距离是否有效
-    const bool lhs_has_finite = std::isfinite(lhs.tracker.last_image_center_distance_px);
-    const bool rhs_has_finite = std::isfinite(rhs.tracker.last_image_center_distance_px);
+    const bool lhs_has_finite = std::isfinite(lhs.tracker->last_image_center_distance_px);
+    const bool rhs_has_finite = std::isfinite(rhs.tracker->last_image_center_distance_px);
 
     // 有效值优先于无效值
     if (lhs_has_finite != rhs_has_finite) {
@@ -119,9 +119,9 @@ namespace {
 
     // 如果都有有效值，距离越小越好
     if (lhs_has_finite
-        && lhs.tracker.last_image_center_distance_px != rhs.tracker.last_image_center_distance_px) {
-        return lhs.tracker.last_image_center_distance_px
-             < rhs.tracker.last_image_center_distance_px;
+        && lhs.tracker->last_image_center_distance_px != rhs.tracker->last_image_center_distance_px) {
+        return lhs.tracker->last_image_center_distance_px
+             < rhs.tracker->last_image_center_distance_px;
     }
 
     // 然后比较总分（越高越好）
@@ -130,7 +130,7 @@ namespace {
     }
 
     // 最后比较观测时间（越晚越好）
-    return lhs.tracker.last_observation_timestamp_ns > rhs.tracker.last_observation_timestamp_ns;
+    return lhs.tracker->last_observation_timestamp_ns > rhs.tracker->last_observation_timestamp_ns;
 }
 
 /**

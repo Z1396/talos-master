@@ -1,4 +1,5 @@
 #include "L2_perception/ldm/ldm_detector.hpp"
+#include "L2_perception/ldm/ldm_matching.hpp"
 
 // 大符几何工具、三维模型定义
 #include "L2_perception/ldm/ldm_geometry.hpp"
@@ -801,41 +802,17 @@ struct AxisSplit {
     float best_candidate_score{0.0f}; // 最优候选综合检测打分
 };
 
-/**
- * @brief 配对匹配结果：配对总数、总分
- */
-struct MatchResult {
-    int pair_count{0};
-    float score{0.0f};
-};
-
-/**
- * @brief 选中配对局部索引、打分
- */
+/// 选中配对的局部索引与分数，供 PCA 投影路径重建 LightPair。
 struct ProjectedPairSelection {
     size_t first_local_idx{0};
     size_t second_local_idx{0};
     float score{0.0f};
 };
 
-/**
- * @brief 完整聚类配对匹配输出：全局最优匹配结果、选中配对列表
- */
 struct ProjectedMatching {
-    MatchResult result{};
-    std::vector<ProjectedPairSelection> selected_pairs{};
+    ldm_detail::MatchResult result{};
+    std::vector<ProjectedPairSelection> selected_pairs;
 };
-
-/**
- * @brief 匹配结果优劣比较：优先配对数量，数量相同比总分
- * @param lhs 匹配结果A
- * @param rhs 匹配结果B
- * @return true A优于B
- */
-[[nodiscard]] bool better_match(const MatchResult& lhs, const MatchResult& rhs) {
-    return lhs.pair_count > rhs.pair_count
-        || (lhs.pair_count == rhs.pair_count && lhs.score > rhs.score);
-}
 
 /**
  * @brief 配对数量权重打分系数，用于综合候选打分
@@ -951,15 +928,8 @@ struct ProjectedMatching {
         return {};
     }
 
-    struct Candidate {
-        size_t first_local_idx{0};
-        size_t second_local_idx{0};
-        float score{0.0f};
-    };
-
-    std::vector<Candidate> pair_candidates;
+    std::vector<ldm_detail::PairCandidate> pair_candidates;
     pair_candidates.reserve(cluster_indices.size() * 3);
-    std::vector<std::vector<int>> adjacency(cluster_indices.size());
     for (size_t first_local_idx = 0; first_local_idx < cluster_indices.size(); ++first_local_idx) {
         for (size_t second_local_idx = first_local_idx + 1;
              second_local_idx < cluster_indices.size(); ++second_local_idx) {
@@ -972,94 +942,25 @@ struct ProjectedMatching {
             if (!score.has_value()) {
                 continue;
             }
-
-            const int candidate_idx = static_cast<int>(pair_candidates.size());
-            pair_candidates.push_back(
-                Candidate{
-                    .first_local_idx  = first_local_idx,
-                    .second_local_idx = second_local_idx,
-                    .score            = *score,
-                });
-            adjacency[first_local_idx].push_back(candidate_idx);
-            adjacency[second_local_idx].push_back(candidate_idx);
+            pair_candidates.push_back(ldm_detail::PairCandidate{
+                .first_local_idx  = first_local_idx,
+                .second_local_idx = second_local_idx,
+                .score            = *score,
+            });
         }
     }
-    if (pair_candidates.empty()) {
-        return {};
-    }
-
-    const uint64_t full_mask = (uint64_t{1} << cluster_indices.size()) - 1u;
-    std::vector<bool> cached(static_cast<size_t>(full_mask + 1u), false);
-    std::vector<MatchResult> best(static_cast<size_t>(full_mask + 1u));
-    std::vector<int> best_choice(static_cast<size_t>(full_mask + 1u), -2);
-    const auto solve = [&](auto&& self, uint64_t used_mask) -> MatchResult {
-        if (used_mask == full_mask) {
-            return {};
-        }
-        if (cached[static_cast<size_t>(used_mask)]) {
-            return best[static_cast<size_t>(used_mask)];
-        }
-
-        size_t first_unused = 0;
-        while ((used_mask & (uint64_t{1} << first_unused)) != 0u) {
-            ++first_unused;
-        }
-
-        MatchResult best_result = self(self, used_mask | (uint64_t{1} << first_unused));
-        int choice              = -1;
-        for (const int candidate_idx : adjacency[first_unused]) {
-            const auto& candidate    = pair_candidates[static_cast<size_t>(candidate_idx)];
-            const size_t other_idx   = (candidate.first_local_idx == first_unused)
-                                         ? candidate.second_local_idx
-                                         : candidate.first_local_idx;
-            const uint64_t other_bit = (uint64_t{1} << other_idx);
-            if ((used_mask & other_bit) != 0u) {
-                continue;
-            }
-
-            auto candidate_result =
-                self(self, used_mask | (uint64_t{1} << first_unused) | other_bit);
-            candidate_result.pair_count += 1;
-            candidate_result.score += candidate.score;
-            if (better_match(candidate_result, best_result)) {
-                best_result = candidate_result;
-                choice      = candidate_idx;
-            }
-        }
-
-        cached[static_cast<size_t>(used_mask)]      = true;
-        best[static_cast<size_t>(used_mask)]        = best_result;
-        best_choice[static_cast<size_t>(used_mask)] = choice;
-        return best_result;
-    };
 
     ProjectedMatching matching;
-    matching.result = solve(solve, 0u);
-
-    uint64_t used_mask = 0u;
-    while (used_mask != full_mask) {
-        size_t first_unused = 0;
-        while ((used_mask & (uint64_t{1} << first_unused)) != 0u) {
-            ++first_unused;
-        }
-
-        const int candidate_idx = best_choice[static_cast<size_t>(used_mask)];
-        if (candidate_idx < 0) {
-            used_mask |= (uint64_t{1} << first_unused);
-            continue;
-        }
-
-        const auto& candidate = pair_candidates[static_cast<size_t>(candidate_idx)];
-        matching.selected_pairs.push_back(
-            ProjectedPairSelection{
-                .first_local_idx  = candidate.first_local_idx,
-                .second_local_idx = candidate.second_local_idx,
-                .score            = candidate.score,
-            });
-        const size_t other_idx = (candidate.first_local_idx == first_unused)
-                                   ? candidate.second_local_idx
-                                   : candidate.first_local_idx;
-        used_mask |= (uint64_t{1} << first_unused) | (uint64_t{1} << other_idx);
+    const auto selected = ldm_detail::select_pair_indices(pair_candidates, cluster_indices.size());
+    for (const size_t index : selected) {
+        const auto& candidate = pair_candidates[index];
+        matching.result.pair_count += 1;
+        matching.result.score += candidate.score;
+        matching.selected_pairs.push_back(ProjectedPairSelection{
+            .first_local_idx  = candidate.first_local_idx,
+            .second_local_idx = candidate.second_local_idx,
+            .score            = candidate.score,
+        });
     }
     return matching;
 }
@@ -1375,8 +1276,9 @@ struct PairCandidate {
         }
 
         std::vector<PairCandidate> pair_candidates;
+        std::vector<ldm_detail::PairCandidate> matching_candidates;
         pair_candidates.reserve(cluster_blob_indices.size() * 3);
-        std::vector<std::vector<int>> adjacency(cluster_blob_indices.size());
+        matching_candidates.reserve(cluster_blob_indices.size() * 3);
         for (size_t first_local_idx = 0; first_local_idx < cluster_blob_indices.size();
              ++first_local_idx) {
             for (size_t second_local_idx = first_local_idx + 1;
@@ -1390,106 +1292,43 @@ struct PairCandidate {
                     continue;
                 }
 
-                const int candidate_idx = static_cast<int>(pair_candidates.size());
-                pair_candidates.push_back(
-                    PairCandidate{
-                        .first_local_idx  = first_local_idx,
-                        .second_local_idx = second_local_idx,
-                        .metrics          = *metrics,
-                        .score            = metrics->score,
-                    });
-                adjacency[first_local_idx].push_back(candidate_idx);
-                adjacency[second_local_idx].push_back(candidate_idx);
+                pair_candidates.push_back(PairCandidate{
+                    .first_local_idx  = first_local_idx,
+                    .second_local_idx = second_local_idx,
+                    .metrics          = *metrics,
+                    .score            = metrics->score,
+                });
+                matching_candidates.push_back(ldm_detail::PairCandidate{
+                    .first_local_idx  = first_local_idx,
+                    .second_local_idx = second_local_idx,
+                    .score            = metrics->score,
+                });
             }
         }
         if (pair_candidates.empty()) {
             continue;
         }
 
-        const uint64_t full_mask = (uint64_t{1} << cluster_blob_indices.size()) - 1u;
-        std::vector<bool> cached(static_cast<size_t>(full_mask + 1u), false);
-        std::vector<MatchResult> best(static_cast<size_t>(full_mask + 1u));
-        std::vector<int> best_choice(static_cast<size_t>(full_mask + 1u), -2);
-
-        const auto solve = [&](auto&& self, uint64_t used_mask) -> MatchResult {
-            if (used_mask == full_mask) {
-                return {};
-            }
-            if (cached[static_cast<size_t>(used_mask)]) {
-                return best[static_cast<size_t>(used_mask)];
-            }
-
-            size_t first_unused = 0;
-            while ((used_mask & (uint64_t{1} << first_unused)) != 0u) {
-                ++first_unused;
-            }
-
-            MatchResult best_result = self(self, used_mask | (uint64_t{1} << first_unused));
-            int choice              = -1;
-            for (const int candidate_idx : adjacency[first_unused]) {
-                const auto& candidate    = pair_candidates[static_cast<size_t>(candidate_idx)];
-                const size_t other_idx   = (candidate.first_local_idx == first_unused)
-                                             ? candidate.second_local_idx
-                                             : candidate.first_local_idx;
-                const uint64_t other_bit = (uint64_t{1} << other_idx);
-                if ((used_mask & other_bit) != 0u) {
-                    continue;
-                }
-
-                auto candidate_result =
-                    self(self, used_mask | (uint64_t{1} << first_unused) | other_bit);
-                candidate_result.pair_count += 1;
-                candidate_result.score += candidate.score;
-                if (better_match(candidate_result, best_result)) {
-                    best_result = candidate_result;
-                    choice      = candidate_idx;
-                }
-            }
-
-            cached[static_cast<size_t>(used_mask)]      = true;
-            best[static_cast<size_t>(used_mask)]        = best_result;
-            best_choice[static_cast<size_t>(used_mask)] = choice;
-            return best_result;
-        };
-
-        solve(solve, 0u);
-
-        uint64_t used_mask = 0u;
-        while (used_mask != full_mask) {
-            size_t first_unused = 0;
-            while ((used_mask & (uint64_t{1} << first_unused)) != 0u) {
-                ++first_unused;
-            }
-
-            const int candidate_idx = best_choice[static_cast<size_t>(used_mask)];
-            if (candidate_idx < 0) {
-                used_mask |= (uint64_t{1} << first_unused);
-                continue;
-            }
-
-            const auto& candidate      = pair_candidates[static_cast<size_t>(candidate_idx)];
+        const auto selected =
+            ldm_detail::select_pair_indices(matching_candidates, cluster_blob_indices.size());
+        for (const size_t index : selected) {
+            const auto& candidate      = pair_candidates[index];
             const auto& top            = blobs[candidate.metrics.top_blob_idx];
             const auto& bottom         = blobs[candidate.metrics.bottom_blob_idx];
             const cv::Point2f midpoint = (top.center_px + bottom.center_px) * 0.5f;
-            pairs.push_back(
-                LightPair{
-                    .top_blob_index     = static_cast<int>(candidate.metrics.top_blob_idx),
-                    .bottom_blob_index  = static_cast<int>(candidate.metrics.bottom_blob_idx),
-                    .top_center_px      = top.center_px,
-                    .bottom_center_px   = bottom.center_px,
-                    .midpoint_px        = midpoint,
-                    .center_dx_px       = std::abs(bottom.center_px.x - top.center_px.x),
-                    .center_dy_px       = std::abs(bottom.center_px.y - top.center_px.y),
-                    .cluster_id         = cluster_id,
-                    .local_order_px     = 0.5f * (top.local_order_px + bottom.local_order_px),
-                    .local_layer_sep_px = candidate.metrics.layer_separation,
-                    .score              = candidate.score,
-                });
-
-            const size_t other_idx = (candidate.first_local_idx == first_unused)
-                                       ? candidate.second_local_idx
-                                       : candidate.first_local_idx;
-            used_mask |= (uint64_t{1} << first_unused) | (uint64_t{1} << other_idx);
+            pairs.push_back(LightPair{
+                .top_blob_index     = static_cast<int>(candidate.metrics.top_blob_idx),
+                .bottom_blob_index  = static_cast<int>(candidate.metrics.bottom_blob_idx),
+                .top_center_px      = top.center_px,
+                .bottom_center_px   = bottom.center_px,
+                .midpoint_px        = midpoint,
+                .center_dx_px       = std::abs(bottom.center_px.x - top.center_px.x),
+                .center_dy_px       = std::abs(bottom.center_px.y - top.center_px.y),
+                .cluster_id         = cluster_id,
+                .local_order_px     = 0.5f * (top.local_order_px + bottom.local_order_px),
+                .local_layer_sep_px = candidate.metrics.layer_separation,
+                .score              = candidate.score,
+            });
         }
     }
 
@@ -1758,6 +1597,11 @@ struct PairCandidate {
 }
 
 } // namespace
+
+std::vector<LightPair> build_light_pairs_for_test(
+    const std::vector<LightBlob>& blobs, const LdmDetectorConfig& config) {
+    return build_light_pairs(blobs, config);
+}
 
 LdmDetector::LdmDetector(LdmDetectorConfig config) noexcept
     : config_(config) {}

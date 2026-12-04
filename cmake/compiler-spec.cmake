@@ -78,10 +78,6 @@ endif ()
 add_compile_options(
     # 循环展开：编译器自动展开短循环，减少循环跳转开销，提升CPU流水线利用率
     -funroll-loops
-    # 开启自动向量化优化（基础向量优化）
-    -fvectorize
-    # 开启SLP向量化：多语句并行向量化，连续标量运算打包SIMD指令
-    -fslp-vectorize
     # 关闭数学库errno全局变量同步，浮点运算更快，不依赖C标准库错误标记
     -fno-math-errno
     # 保留栈帧指针（frame pointer），方便gdb性能采样、栈回溯调试；生产环境可关闭换性能
@@ -93,6 +89,19 @@ add_compile_options(
     -fdata-sections
     -ffunction-sections
 )
+
+# 向量化参数按编译器区分：-fvectorize/-fslp-vectorize 仅 Clang 支持。
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(
+        -fvectorize
+        -fslp-vectorize
+    )
+elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(
+        -ftree-vectorize
+        -ftree-slp-vectorize
+    )
+endif ()
 
 # ====================== 全局严格警告检测（GCC/Clang 通用） ======================
 # 所有警告全部升级为编译错误，强制规范代码，杜绝隐性bug

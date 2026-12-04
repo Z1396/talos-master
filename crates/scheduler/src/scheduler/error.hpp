@@ -17,8 +17,9 @@ namespace talos::scheduler {
  * 描述调度器在启动、运行阶段出现的状态类错误
  */
 enum class SchedulerError {
-    AlreadyRunning, ///< 调度器当前已处于运行状态，重复启动触发该错误
-    NotBuilt,       ///< 调度器未执行构建流程，直接运行触发该错误
+    AlreadyRunning,  ///< 调度器当前已处于运行状态，重复启动触发该错误
+    NotBuilt,        ///< 调度器未执行构建流程，直接运行触发该错误
+    SystemException, ///< 某个系统抛出异常，调度器已受控停止
 };
 
 /**

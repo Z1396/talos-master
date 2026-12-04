@@ -157,6 +157,38 @@ void init_coordinate_system(fast_tf::CoordinateSystem& system, const RobotExtrin
         0);
 }
 
+void initialize_vision_resources(talos::World& world, const VisionConfig& vision) {
+    world.insert_resource(vision.detect_color);
+    static_cast<void>(world.emplace_resource<core::CapabilityState>(
+        std::span<const core::Capability>(vision.capabilities.get())));
+    static_cast<void>(world.emplace_resource<core::FollowingState>());
+    world.insert_resource(vision.armor->readback_roi);
+    world.insert_resource(L2::TrackerReadbackCache{});
+
+    SPDLOG_INFO("detect color: {}", vision.detect_color);
+    SPDLOG_INFO("enabled capabilities: [{}]", fmt::join(*vision.capabilities, ", "));
+}
+
+void register_algorithm_systems(
+    talos::Scheduler& scheduler, RuntimeConfig& config, const CameraConfig& camera_config,
+    bool imu_only) {
+    L2::register_detection_systems(scheduler);
+    L2::ldm::register_ldm_systems(scheduler, std::move(config.vision.ldm), camera_config);
+    rune::register_rune_detection_systems(scheduler, std::move(config.vision.rune_detector));
+
+    L3::register_tracker_systems(scheduler, std::move(config.vision.l3->tracker));
+    L3::ldm::register_naive_ldm_systems(scheduler, config.vision.naive_ldm);
+    energy_meter::register_energy_meter_systems(scheduler, std::move(config.vision.energy_meter));
+
+    L4::register_l4_planning_systems(scheduler, std::move(config.vision.l4.get()));
+
+    if (imu_only) {
+        runtime::register_imu_only_demo_system(scheduler, config.imu_only_demo);
+    } else {
+        L5::register_enhanced_weapon_system(scheduler, std::move(config.vision.l5.get()));
+    }
+}
+
 } // namespace
 
 /**
@@ -253,20 +285,7 @@ void init_coordinate_system(fast_tf::CoordinateSystem& system, const RobotExtrin
     └── bullet_speed_data*/
     // ========== 步骤4：注入视觉层全局静态配置资源 ==========
     // 1. 敌方识别颜色（红/蓝队伍）存入全局资源
-    world.insert_resource(config.vision.detect_color);
-    // 2. 功能能力掩码：控制各类视觉/跟踪算法启用关闭
-    // emplace_resource原地构造CapabilityState全局状态
-    static_cast<void>(world.emplace_resource<core::CapabilityState>(
-        /*`std::span` 是连续内存的轻量视图（view），不拥有内存，
-        只保存【起始指针 + 元素数量】，零开销，用来替代裸指针 + 长度成对传参的老旧写法。*/
-        std::span<const core::Capability>(config.vision.capabilities.get())));
-
-    // 3. 目标跟踪模式状态机：无人自动模式（unmanned 决策器）/有人手控/跟随模式（manned 决策器）
-    static_cast<void>(world.emplace_resource<core::FollowingState>());
-    // 4. 装甲检测图像裁剪ROI区域配置存入全局资源
-    world.insert_resource(config.vision.armor->readback_roi);
-    // 5. L2层检测结果缓存资源，存放单帧装甲检测数据
-    world.insert_resource(L2::TrackerReadbackCache{});
+    initialize_vision_resources(world, config.vision);
 
     /*World
     │
@@ -279,12 +298,6 @@ void init_coordinate_system(fast_tf::CoordinateSystem& system, const RobotExtrin
     ├── FollowingState
     ├── ArmorROI
     └── TrackerReadbackCache*/
-
-    // 打印启动日志，快速核对视觉基础配置是否加载正确
-    // fmt格式化打印识别颜色
-    SPDLOG_INFO("detect color: {}", config.vision.detect_color);
-    // fmt::join遍历容器，打印所有启用的功能掩码
-    SPDLOG_INFO("enabled capabilities: [{}]", fmt::join(*config.vision.capabilities, ", "));
 
     // ===================== 步骤5：初始化L1底层相机、MCU硬件 =====================
     // runtime::setup_l1：底层硬件统一初始化函数
@@ -357,38 +370,9 @@ void init_coordinate_system(fast_tf::CoordinateSystem& system, const RobotExtrin
     ├── Armor Detection
     ├── LDM
     └── Rune Detection*/
-    L2::register_detection_systems(scheduler);
-    L2::ldm::register_ldm_systems(
-        scheduler, std::move(config.vision.ldm), setup_result.value().camera_config);
-    rune::register_rune_detection_systems(scheduler, std::move(config.vision.rune_detector));
-
-    // L3估计层：卡尔曼多目标跟踪、简易LDM滤波、能量机关角速度估计
-    /*L3
-    ├── Tracker
-    ├── Naive LDM
-    └── Energy Meter*/
-    L3::register_tracker_systems(scheduler, std::move(config.vision.l3->tracker));
-    L3::ldm::register_naive_ldm_systems(scheduler, config.vision.naive_ldm);
-    energy_meter::register_energy_meter_systems(scheduler, std::move(config.vision.energy_meter));
-
-    // L4规划层：目标运动预测、MPC云台角度补偿、最优瞄准轨迹计算
-    /*L4
-    =
-    瞄准规划*/
-    L4::register_l4_planning_systems(scheduler, std::move(config.vision.l4.get()));
-
-    // L5武器顶层：弹道最终解算、摩擦轮调速、发射判定逻辑任务
-    /*L5
-    =
-    最终武器决策*/
-    // ImuOnly 调试模式：跳过 L5，直接用正弦指令源驱动云台（fire=false）
-    const auto* direct_backend = std::get_if<hardware::DirectConfig>(&config.backend);
-    const bool imu_only        = direct_backend != nullptr && direct_backend->imu_only;
-    if (imu_only) {
-        runtime::register_imu_only_demo_system(scheduler, config.imu_only_demo);
-    } else {
-        L5::register_enhanced_weapon_system(scheduler, std::move(config.vision.l5.get()));
-    }
+    const auto capabilities = runtime::backend_capabilities(config.backend);
+    register_algorithm_systems(
+        scheduler, config, setup_result.value().camera_config, capabilities.imu_only);
 
     // ===================== 步骤9：手性功能条件注册 =====================
     // chiral标记为true代表左右手分体机器人，注册共享内存采集任务

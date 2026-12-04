@@ -249,8 +249,7 @@ void test_execution_policies() {
     struct DataPipe {};
     struct ImuPipe {};
 
-    World world;
-    Scheduler scheduler(world);
+    Scheduler scheduler;
 
     // 30Hz定时相机采集系统，绑定固定频率策略
     scheduler.add_system<fixed_rate<30>>(
@@ -289,8 +288,7 @@ void test_local_variables() {
     struct InputTag {};
     struct OutputTag {};
 
-    World world;
-    Scheduler scheduler(world);
+    Scheduler scheduler;
 
     // 生产者：持续写入数据
     scheduler.add_system<pool_compute>("producer", [](spmc_mut<int, InputTag> out) {

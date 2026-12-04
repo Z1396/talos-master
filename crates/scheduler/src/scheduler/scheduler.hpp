@@ -303,6 +303,9 @@ public:
      */
     [[nodiscard]] auto stats() const noexcept -> Stats;
 
+    /// 首个导致调度器停止的系统异常；无异常时返回空字符串。
+    [[nodiscard]] std::string last_system_error() const;
+
     /**
      * @brief 打印所有已注册系统信息（名称、策略、通道数）到控制台
      */
@@ -368,6 +371,8 @@ private:
         std::atomic<std::uint64_t> notify_count{0};   // 触发通知次数
         std::atomic<std::uint64_t> execution_count{0};// 执行次数
         std::atomic<std::uint64_t> record_count{0};   // 数据产出次数
+        std::atomic<std::uint64_t> deadline_miss_count{0}; // 执行超过当前周期的次数
+        std::atomic<std::uint64_t> skipped_tick_count{0};  // 因逾期而放弃补偿的历史 tick
         primitive::LatencyHistogram latency_hist;     // 延迟直方图
 
         FixedRateStats() = default;
@@ -424,6 +429,9 @@ private:
      * 循环执行对应定频系统业务逻辑
      */
     static void run_fixed_rate_thread(FixedRateContext ctx);
+
+    /// 捕获系统边界异常；成功时 written 为系统是否产生输出，失败时返回 false。
+    bool execute_system(SystemBase& system, bool& written);
 
     /**
      * @brief 计算任务主循环（持续运行，处理就绪计算任务）
@@ -514,6 +522,10 @@ private:
     std::atomic<bool> paused_{false};                     // 调度器真正完成暂停的状态标记
     std::condition_variable pause_cv_;                    // 暂停阻塞、恢复唤醒条件变量
     std::mutex pause_mutex_;                              // 配合条件变量的互斥锁
+
+    // 首个系统执行异常及保护锁；多个工作线程并发失败时只保留第一份。
+    mutable std::mutex system_error_mutex_;
+    std::string last_system_error_;
 
     // 关机回调钩子列表
     std::vector<std::function<void()>> shutdown_hooks_;   // 程序退出时顺序执行的资源释放回调

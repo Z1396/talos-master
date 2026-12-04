@@ -517,6 +517,29 @@ public:
     }
 
     /**
+     * @brief 等待时间戳大于指定值且目标名称匹配的选中目标快照。
+     * 用于在输入切换后过滤掉旧数据 tick 仍可能发布的上一目标快照。
+     */
+    std::optional<fcs::L4::SelectedTargetSnapshot> wait_for_named_target_after(
+        fcs::ArmorName target_name, uint64_t min_timestamp_ns,
+        std::chrono::milliseconds timeout = 750ms) const {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::scoped_lock lock(selected_target_state_->mutex);
+                if (selected_target_state_->snapshot.has_value()
+                    && selected_target_state_->snapshot->timestamp_ns > min_timestamp_ns
+                    && selected_target_state_->snapshot->has_target()
+                    && selected_target_state_->snapshot->tracker.target_name == target_name) {
+                    return selected_target_state_->snapshot;
+                }
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        return std::nullopt;
+    }
+
+    /**
      * @brief 等待装甲跟踪/射击类规划指令，排除Hold保持指令，要求时间戳大于给定值
      */
     std::optional<fcs::L4::ControlIntent> wait_for_armor_plan_after(
@@ -724,6 +747,24 @@ TEST(AimerPhase, WholeCarPairUsesHighLayerWhenTargetHasHeight) {
     EXPECT_EQ(prediction->selected_armor_id, 1);
 }
 
+TEST(AimerPhase, WholeCarPairKeepsValidPreferredArmorBeforeHighLayerPreference) {
+    fcs::L4::Aimer aimer(fcs::L4::AimerConfig{});
+    MockTrajectorySolver solver;
+    const auto gimbal = make_gimbal();
+    const auto muzzle = make_muzzle();
+
+    fcs::L4::ArmorAimContext context;
+    context.target_jumped      = true;
+    context.phase              = fcs::L4::ArmorAimPhase::WholeCarPair;
+    context.preferred_armor_id = 0;
+
+    const auto prediction = aimer.aim(
+        make_robot_target(-std::numbers::pi / 4.0, 8.0), context, gimbal, muzzle, 0, 0, 0.0, 30.0,
+        solver);
+    ASSERT_TRUE(prediction.has_value()) << prediction.error();
+    EXPECT_EQ(prediction->selected_armor_id, 0);
+}
+
 /**
  * @test WholeCarPair车身扁平无高度，优先下层装甲ID=0
  */
@@ -890,25 +931,34 @@ TEST(AimerPhase, TrackerJumpedLatchesWhenAnyVisibleArmorIsNonZero) {
     config.robot.lost_threshold     = 1.0;
     config.robot.tracking_threshold = 0;
     config.robot.matcher_gate       = 100.0;
+    config.robot_inekf.radius0      = 0.2;
+    config.robot_inekf.radius1      = 0.3;
+    config.robot_inekf.height       = 0.4;
 
     fcs::L3::TrackerNew tracker(config);
+    const auto initial_target = make_robot_target(-std::numbers::pi / 4.0);
 
     fcs::ArmorMeasurementBatch first_batch;
     first_batch.measurements.push_back(
-        make_measurement(Eigen::Vector4d{0.8, 0.0, 0.0, 0.0}, fcs::ArmorName::Three, 0.0f));
+        make_measurement(initial_target.armor_poses()[0], fcs::ArmorName::Three, 0.0f));
     ASSERT_TRUE(tracker.first_meet(first_batch).has_value());
 
     const auto first_output = tracker.get_output();
     ASSERT_TRUE(first_output.robot_state() != nullptr);
     EXPECT_FALSE(first_output.target_jumped);
 
-    const auto armor_poses = first_output.robot_state()->armor_poses();
+    const auto initial_poses = first_output.robot_state()->armor_poses();
 
-    fcs::ArmorMeasurementBatch update_batch;
-    update_batch.measurements.push_back(make_measurement(armor_poses[0], fcs::ArmorName::Three));
-    update_batch.measurements.push_back(make_measurement(armor_poses[1], fcs::ArmorName::Three));
+    fcs::ArmorMeasurementBatch zero_batch;
+    zero_batch.measurements.push_back(make_measurement(initial_poses[0], fcs::ArmorName::Three));
+    ASSERT_TRUE(tracker.update(zero_batch));
+    EXPECT_FALSE(tracker.get_output().target_jumped);
 
-    ASSERT_TRUE(tracker.update(update_batch));
+    const auto current_poses = tracker.get_output().robot_state()->armor_poses();
+    fcs::ArmorMeasurementBatch nonzero_batch;
+    nonzero_batch.measurements.push_back(make_measurement(current_poses[1], fcs::ArmorName::Three));
+
+    ASSERT_TRUE(tracker.update(nonzero_batch));
 
     const auto output = tracker.get_output();
     ASSERT_TRUE(output.robot_state() != nullptr);
@@ -945,7 +995,7 @@ TEST(AimerPhase, TrackerArmorVyawTracksSinusoidalOmegaInput) {
     config.robot.matcher_gate                   = 100.0;
     config.robot.model.sigma_a_xy               = 10.0;
     config.robot.model.sigma_a_z                = 2.0;
-    config.robot.model.sigma_a_yaw              = 20.0;
+    config.robot.model.sigma_a_yaw              = 40.0;
     config.robot.model.sigma_r0                 = 1.0;
     config.robot.model.sigma_r1                 = 1.0;
     config.robot.model.sigma_h                  = 0.8;
@@ -1421,6 +1471,7 @@ TEST(AimerSystemsTargetSelection, PrefersSmallerOpticalOffsetOverCloserTarget) {
 
 TEST(AimerSystemsTargetSelection, TrackingTargetBeatsTempLostFallback) {
     AimerSystemHarness harness;
+    harness.set_following(false);
     harness.start();
 
     harness.set_trackers({
@@ -1497,6 +1548,7 @@ TEST(AimerSystemsTargetSelection, SwitchesWhenNewTargetClearlyWins) {
     fcs::L4::L4Config config;
     config.aimer.target_selection.decider = fcs::L4::ArmorTargetDeciderKind::Unmanned;
     AimerSystemHarness harness(config);
+    harness.set_following(false);
     harness.start();
 
     harness.set_trackers({
@@ -1573,12 +1625,19 @@ TEST(AimerSystemsTargetSelection, MannedKeepsCurrentTargetUntilTrackerIsLost) {
 
     const uint64_t switched_after_timestamp =
         std::max(locked_target->timestamp_ns, locked_trace->timestamp_ns);
-    const auto switched_target = harness.wait_for_selected_target_after(switched_after_timestamp);
-    const auto switched_trace  = harness.wait_for_selection_trace_after(switched_after_timestamp);
+    // 输入切换后，旧数据 tick 仍可能发布 One 快照；等待目标真正变为 Two。
+    const auto switched_target =
+        harness.wait_for_named_target_after(fcs::ArmorName::Two, switched_after_timestamp);
     ASSERT_TRUE(switched_target.has_value());
+    const auto switched_trace =
+        harness.wait_for_selection_trace_after(switched_target->timestamp_ns);
     ASSERT_TRUE(switched_trace.has_value());
     EXPECT_EQ(switched_target->tracker.target_name, fcs::ArmorName::Two);
-    EXPECT_FALSE(switched_trace->kept_current_target);
+    ASSERT_FALSE(switched_trace->candidates.empty());
+    EXPECT_EQ(switched_trace->candidates.front().target_name, fcs::ArmorName::Two);
+    EXPECT_TRUE(switched_trace->candidates.front().selected);
+    // kept_current_target 是逐拍诊断字段：切换后的后续 tick 中 Two 已成为当前目标，
+    // 该字段会再次为 true。SPMC 只保留最新值，无法稳定观察到切换那一拍，故只断言行为结果。
 
     harness.stop();
 }

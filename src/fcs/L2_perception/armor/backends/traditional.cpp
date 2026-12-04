@@ -1,6 +1,7 @@
 #include "L2_perception/armor/backends/traditional.hpp"
 
 #include "L2_perception/armor/config.hpp"
+#include "L2_perception/armor/backends/traditional_postprocess.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -120,76 +121,18 @@ TraditionalBackend::DetectionResult
     // 步骤3：灯条两两配对，组合成装甲，输出候选装甲列表
     auto detections = match_lights(lights, cfg, gray_img);
 
-    // 步骤5：对每一块候选装甲做数字分类，过滤无效装甲
-    // 调试图跟踪：记录本次检测中置信度最高装甲的数字裁剪图（供节流编码发布）
-    cv::Mat best_number_img;
-    float best_confidence = 0.0f;
-    for (size_t d = 0; d < detections.size(); ++d) {
-        auto& detection = detections[d];
+    // 步骤5：先对全部候选完成分类，再统一过滤。
+    // 分类期间不得删除候选，否则尚未分类的默认 Invalid/0 置信度候选会被提前移除。
+    auto classification_debug = traditional_detail::process_detections(
+        input, detections, cfg,
+        [this](const cv::Mat& image, const std::array<cv::Point2f, 4>& corners, ArmorType type) {
+            return extract_number(image, corners, type);
+        },
+        [this](const cv::Mat& number_image, float& confidence) {
+            return classifier_->classify(number_image, confidence);
+        });
 
-        // 透视变换抠出装甲数字ROI图像
-        cv::Mat number_img = extract_number(input, detection.corners, detection.type);
-
-        if (!number_img.empty()) {
-            float confidence = 0.0f;
-            // ONNX分类器推理：输入数字图，返回装甲编号+置信度
-            auto result = classifier_->classify(number_img, confidence);
-
-            if (result) {
-                // 推理成功，写入装甲编号与置信度
-                detection.name       = *result;
-                detection.confidence = confidence;
-
-                // 调试图：保留置信度最高的数字裁剪图（20x28小图，拷贝开销可忽略）
-                if (confidence > best_confidence) {
-                    best_confidence = confidence;
-                    best_number_img = number_img;
-                }
-            } else {
-                // 分类推理失败，标记为无效装甲
-                detection.name       = ArmorName::Invalid;
-                detection.confidence = 0.0f;
-            }
-        }
-
-        // 5. 使用 erase‑remove_if 范式批量过滤不合格装甲
-        detections.erase(
-            std::remove_if(
-                detections.begin(), detections.end(),
-                [&cfg](const ArmorDetection& detection) {
-                    // 过滤1：置信度低于阈值直接丢弃
-                    if (detection.confidence < cfg.classifier_confidence_threshold) {
-                        return true;
-                    }
-
-                    // 过滤2：编号无效直接丢弃
-                    if (detection.name == ArmorName::Invalid) {
-                        return true;
-                    }
-
-                    // 过滤3：开启大小装甲类型校验，过滤逻辑矛盾样本
-                    if (cfg.classifier_enable_type_filtering) {
-                        if (detection.type == ArmorType::Large) {
-                            // 大装甲不可能是：前哨站、2号、哨兵
-                            if (detection.name == ArmorName::Outpost
-                                || detection.name == ArmorName::Two
-                                || detection.name == ArmorName::Sentry) {
-                                return true;
-                            }
-                        } else if (detection.type == ArmorType::Small) {
-                            // 小装甲不可能是：1号、基地、大基地
-                            if (detection.name == ArmorName::One
-                                || detection.name == ArmorName::Base
-                                || detection.name == ArmorName::BaseLarge) {
-                                return true;
-                            }
-                        }
-                    }
-
-                    return false; // 返回false代表保留该装甲
-                }),
-            detections.end());
-    }
+    const cv::Mat& best_number_img = classification_debug.best_number_image;
 
     // ====================== 调试帧节流编码（约20Hz，供Foxglove发布） ======================
     // 距上次编码不足50ms直接跳过：避免200Hz检测全速编码JPEG拖累实时链路

@@ -1,6 +1,7 @@
 crate(
     NAME chiral
     TYPE INTERFACE
+    DEPS primitive
 )
 
 if(TALOS_BUILD_TESTING)

@@ -13,12 +13,14 @@
 #include <iostream>
 // 线程库 std::thread
 #include <thread>
+// 类型特征：新旧名称兼容性断言
+#include <type_traits>
 // 动态数组存储线程
 #include <vector>
 
 // 性能埋点延迟直方图
 #include "primitive/performance_probe.hpp"
-// SPMC三缓冲无锁多生产者单消费者通道
+// 单槽版本化 SPMC latest-value 通道（旧文件名保留兼容）
 #include "primitive/spmc_triple_buffer.hpp"
 
 // 简化命名空间
@@ -103,9 +105,11 @@ struct GenData {
  *    ② 版本号单调不回退，不会读到更旧的历史快照
  * 4. 运行100ms后停止所有线程，校验无任何违规标记
  */
-TEST(SpmcTripleBufferTest, ConcurrentReadersSeeConsistentSnapshots) {
-    // 创建SPMC三缓冲，返回写入句柄w、读取句柄r
-    auto [w, r] = primitive::SpmcTripleBuffer<GenData>::create();
+TEST(SpmcLatestBufferTest, ConcurrentReadersSeeConsistentSnapshots) {
+    static_assert(std::is_same_v<
+                  primitive::SpmcTripleBuffer<GenData>, primitive::SpmcLatestBuffer<GenData>>);
+    // 创建单槽版本化 SPMC 缓冲，返回写入句柄 w、读取句柄 r
+    auto [w, r] = primitive::SpmcLatestBuffer<GenData>::create();
 
     // 全局停止标记，原子多线程同步
     std::atomic stop{false};
@@ -197,5 +201,3 @@ TEST(LatencyHistogramTest, CountKeepsGrowingPastSampleWindow) {
     // 最大延迟等于最后一条样本
     EXPECT_EQ(stats.max_ns, static_cast<std::uint64_t>(total_samples));
 }
-
-} // namespace talos::scheduler::rclcompat

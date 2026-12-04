@@ -5,12 +5,18 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/root/talos/build/bin/talos
-WorkingDirectory=/root/talos
+# Empty default keeps compatibility with the historical /root/talos deployment.
+# Set TALOS_ROOT and TALOS_BIN in /etc/talos/talos.env for other locations.
+Environment="TALOS_ROOT=/root/talos"
+Environment="TALOS_BIN=/root/talos/build/bin/talos"
+Environment="HOME=/root"
+EnvironmentFile=-/etc/talos/talos.env
+ExecStart=/bin/sh -c 'cd "$${TALOS_ROOT}" && exec "$${TALOS_BIN}"'
 Restart=always
 RestartSec=5
+# Override User/Group in /etc/systemd/system/talos.service.d/override.conf
+# for a non-root deployment; the service user needs device and SHM access.
 User=root
-Environment="HOME=/root"
 StandardOutput=journal
 StandardError=journal
 

@@ -23,8 +23,7 @@ find_package(GTest REQUIRED)
 option(ENABLE_ASAN "Enable AddressSanitizer" OFF)
 # 线程消毒器：检测多线程数据竞争、锁顺序颠倒、未同步共享变量
 option(ENABLE_TSAN "Enable ThreadSanitizer" OFF)
-# 代码覆盖率：统计单元测试覆盖了多少业务代码行数
-option(ENABLE_COVERAGE "Enable code coverage" OFF)
+# ENABLE_COVERAGE 由根 CMakeLists 在加载依赖和目标前统一声明并应用，避免重复定义。
 
 # ASAN 和 TSAN 互斥校验：两者底层插桩逻辑冲突，不能同时开启
 if(ENABLE_ASAN AND ENABLE_TSAN)
@@ -51,10 +50,7 @@ if(ENABLE_TSAN)
     add_link_options(-fsanitize=thread)
 endif()
 
-# 开启覆盖率仅打印日志，此处未添加编译参数，一般配合 gcov/lcov 额外补充
-if(ENABLE_COVERAGE)
-    message(STATUS "Coverage enabled")
-endif()
+# 覆盖率编译/链接参数统一由根 CMakeLists 应用；此处不重复添加。
 
 # CMake 内置测试系统激活命令
 # 必须调用 enable_testing() 后，才能使用 add_test()、ctest 命令执行单元测试

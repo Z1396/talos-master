@@ -1,0 +1,67 @@
+name: no-hardware-ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang 21
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm21.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config python3 \
+            libopencv-dev libeigen3-dev libceres-dev libtbb-dev \
+            libnlohmann-json3-dev libgtest-dev libspdlog-dev \
+            libavcodec-dev libavformat-dev libavfilter-dev \
+            libswscale-dev libswresample-dev libavutil-dev \
+            libudev-dev libusb-1.0-0-dev wget ca-certificates
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-ci -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DTALOS_BUILD_TESTING=ON
+          -DBUILD_TESTING=ON
+          -DENABLE_SCCACHE=OFF
+          -DTALOS_PREFER_BTBN_FFMPEG=OFF
+
+      - name: Build all targets
+        run: cmake --build build-ci
+
+      - name: Architecture and model-asset static checks
+        run: |
+          python3 scripts/check_architecture.py
+          python3 scripts/check_model_assets.py
+
+      - name: Run tests that do not require hardware or local datasets
+        run: |
+          ctest --test-dir build-ci --output-on-failure -E '^(ldm_detector_solver_test|capturer_test|chiral_endpoint_test|triple_buffer_simple_test|frame_synchronizer_test|shm_ipc_test)$'
+
+      - name: Run LDM non-dataset regression
+        run: |
+          ./build-ci/bin/ldm_detector_solver_test --gtest_filter='-LdmDetector.DetectsAllFourPairDatasetImages:LdmDetector.DetectsAllThreeOrFourPairDatasetImages:LdmSolver.DetectedDatasetTargetsHaveFiniteRmse'
+
+      - name: Report excluded integration tests
+        if: always()
+        run: |
+          echo "Excluded in this no-hardware job: LDM image dataset tests (datasets/ldm),"
+          echo "camera capture, shared-memory endpoint/frame tests and network bridge tests."
+          echo "These require the repository datasets, devices, or a live IPC peer."

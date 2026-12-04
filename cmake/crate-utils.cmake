@@ -49,7 +49,7 @@ function(crate)
         ARG                                 # 解析后变量前缀，所有参数都会变成 ARG_xxx
         ""                                  # 无布尔开关（如 OPTIONAL 这种不带值参数）
         "NAME;TYPE"                         # 只能传单个值的参数：NAME、TYPE
-        "DEPS;SOURCES;PRIVATE_HEADERS;DEFINES;OPTIONS;LINK_OPTIONS;FEATURES;TESTS" # 多值列表参数
+        "DEPS;PUBLIC_DEPS;PRIVATE_DEPS;SOURCES;PRIVATE_HEADERS;DEFINES;OPTIONS;LINK_OPTIONS;FEATURES;TESTS" # 多值列表参数
         ${ARGN}                             # 接收调用时传入的所有参数
     )
 
@@ -86,6 +86,10 @@ function(crate)
         set(CRATE_SOURCES ${CRATE_CPP_SOURCES} ${CRATE_C_SOURCES} ${CRATE_CU_SOURCES})
     endif()
 
+    # DEPS 保留原有 PUBLIC 语义；新代码应显式选择 PUBLIC_DEPS 或 PRIVATE_DEPS。
+    set(CRATE_PUBLIC_DEPS ${ARG_DEPS} ${ARG_PUBLIC_DEPS})
+    set(CRATE_PRIVATE_DEPS ${ARG_PRIVATE_DEPS})
+
     # ====================== 5. 根据TYPE创建目标：INTERFACE库 / 可执行程序 / 普通静态/动态库 ======================
     #STREQUAL含义：字符串相等判断函数，区分大小写。
     #功能：对比两个字符串，完全一致返回真，不一致返回假。
@@ -109,8 +113,11 @@ function(crate)
             $<INSTALL_INTERFACE:include>
         )
         # 如果存在依赖，INTERFACE传递给所有链接本库的上层目标
-        if(ARG_DEPS)
-            target_link_libraries(${ARG_NAME} INTERFACE ${ARG_DEPS})
+        if(CRATE_PUBLIC_DEPS)
+            target_link_libraries(${ARG_NAME} INTERFACE ${CRATE_PUBLIC_DEPS})
+        endif()
+        if(CRATE_PRIVATE_DEPS)
+            message(FATAL_ERROR "crate(${ARG_NAME}): INTERFACE targets only support PUBLIC_DEPS")
         endif()
 
     elseif(ARG_TYPE STREQUAL "EXECUTABLE")
@@ -126,8 +133,8 @@ function(crate)
             $<INSTALL_INTERFACE:include>
         )
         # 可执行程序依赖仅PRIVATE，不会向外传递
-        if(ARG_DEPS)
-            target_link_libraries(${ARG_NAME} PRIVATE ${ARG_DEPS})
+        if(CRATE_PUBLIC_DEPS OR CRATE_PRIVATE_DEPS)
+            target_link_libraries(${ARG_NAME} PRIVATE ${CRATE_PUBLIC_DEPS} ${CRATE_PRIVATE_DEPS})
         endif()
 
     else()
@@ -138,9 +145,12 @@ function(crate)
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
             $<INSTALL_INTERFACE:include>
         )
-        # PUBLIC依赖：外部链接本库时自动连带链接DEPS依赖
-        if(ARG_DEPS)
-            target_link_libraries(${ARG_NAME} PUBLIC ${ARG_DEPS})
+        # PUBLIC_DEPS 用于公开头文件；PRIVATE_DEPS 仅用于实现。
+        if(CRATE_PUBLIC_DEPS)
+            target_link_libraries(${ARG_NAME} PUBLIC ${CRATE_PUBLIC_DEPS})
+        endif()
+        if(CRATE_PRIVATE_DEPS)
+            target_link_libraries(${ARG_NAME} PRIVATE ${CRATE_PRIVATE_DEPS})
         endif()
     endif()
 

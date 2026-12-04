@@ -15,12 +15,82 @@
 
 #include "L2_perception/ldm/ldm_detector.hpp"
 #include "L2_perception/ldm/ldm_geometry.hpp"
+#include "L2_perception/ldm/ldm_matching.hpp"
 #include "L2_perception/ldm/ldm_solver.hpp"
 #include "camera_config.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
+
+TEST(LdmMatching, GreedyLargeClusterNeverReusesBlobAndIsDeterministic) {
+    using fcs::L2::ldm_detail::PairCandidate;
+    std::vector<PairCandidate> candidates{
+        {0, 1, 1.0F}, {1, 2, 0.9F}, {2, 3, 0.8F}, {4, 5, 0.7F}, {0, 2, 0.95F},
+    };
+
+    const auto first = fcs::L2::ldm_detail::greedy_match_pairs(candidates, 20);
+    const auto second = fcs::L2::ldm_detail::greedy_match_pairs(candidates, 20);
+
+    ASSERT_EQ(first.pair_count, 3);
+    ASSERT_EQ(first.selected.size(), 3U);
+    std::vector<bool> used(20, false);
+    for (const auto& pair : first.selected) {
+        EXPECT_FALSE(used[pair.first_local_idx]);
+        EXPECT_FALSE(used[pair.second_local_idx]);
+        used[pair.first_local_idx] = true;
+        used[pair.second_local_idx] = true;
+    }
+    ASSERT_EQ(first.selected.size(), second.selected.size());
+    for (size_t i = 0; i < first.selected.size(); ++i) {
+        EXPECT_EQ(first.selected[i].first_local_idx, second.selected[i].first_local_idx);
+        EXPECT_EQ(first.selected[i].second_local_idx, second.selected[i].second_local_idx);
+    }
+}
+
+TEST(LdmMatching, ProductionLargeClusterUsesBoundedNonOverlappingPairs) {
+    std::vector<fcs::L2::ldm::LightBlob> blobs;
+    for (int i = 0; i < 13; ++i) {
+        const bool upper = (i % 2) == 0;
+        const float x = 20.0f + 25.0f * static_cast<float>(i / 2);
+        const float y = upper ? 40.0f : 90.0f;
+        blobs.push_back(fcs::L2::ldm::LightBlob{
+            .rect = cv::Rect2f(x - 3.0f, y - 12.0f, 6.0f, 24.0f),
+            .center_px = cv::Point2f(x, y),
+            .area_px = 120.0f,
+            .aspect_ratio = 0.25f,
+            .fill_ratio = 0.8f,
+            .cluster_id = 7,
+            .local_order_px = x,
+            .local_layer_px = upper ? -25.0f : 25.0f,
+        });
+    }
+    // 第 13 个光斑放在独立 x 位置，仍属于同一超大聚类。
+    blobs.back().center_px.x = 190.0f;
+    blobs.back().rect.x = 187.0f;
+    blobs.back().local_order_px = 190.0f;
+
+    fcs::L2::ldm::LdmDetectorConfig config;
+    const auto first = fcs::L2::ldm::build_light_pairs_for_test(blobs, config);
+    const auto second = fcs::L2::ldm::build_light_pairs_for_test(blobs, config);
+    ASSERT_GE(first.size(), 2U);
+    ASSERT_EQ(first.size(), second.size());
+
+    std::vector<bool> used(blobs.size(), false);
+    for (size_t i = 0; i < first.size(); ++i) {
+        const auto& pair = first[i];
+        ASSERT_GE(pair.top_blob_index, 0);
+        ASSERT_GE(pair.bottom_blob_index, 0);
+        ASSERT_NE(pair.top_blob_index, pair.bottom_blob_index);
+        EXPECT_FALSE(used[static_cast<size_t>(pair.top_blob_index)]);
+        EXPECT_FALSE(used[static_cast<size_t>(pair.bottom_blob_index)]);
+        used[static_cast<size_t>(pair.top_blob_index)] = true;
+        used[static_cast<size_t>(pair.bottom_blob_index)] = true;
+        EXPECT_EQ(pair.top_blob_index, second[i].top_blob_index);
+        EXPECT_EQ(pair.bottom_blob_index, second[i].bottom_blob_index);
+        EXPECT_FLOAT_EQ(pair.score, second[i].score);
+    }
+}
 
 fs::path source_root() { return fs::path(TALOS_SOURCE_DIR); }
 fs::path ldm_dataset_root() { return source_root() / "datasets" / "ldm"; }

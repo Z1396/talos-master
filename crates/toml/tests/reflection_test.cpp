@@ -12,8 +12,8 @@
 // 动态数组std::vector（容器反射测试）
 #include <vector>
 
-// TOML基础扩展（标量、结构体反射基础解析）
-#include "toml/ext/core.hpp"
+// TOML 核心（标量、结构体反射基础解析）
+#include "toml/core.hpp"
 // TOML容器扩展（vector/array/map反射）
 #include "toml/ext/containers.hpp"
 
@@ -349,7 +349,7 @@ TEST(TomlReflection, RequiredFieldMustBePresent) {
 }
 
 /**
- * @brief 测试9：required包装器无值时调用get()/*/-> 抛出std::bad_optional_access
+ * @brief 测试9：required 包装器无值时调用 get、解引用或箭头访问抛出异常
  * required内部基于optional实现，未赋值时访问成员触发异常
  */
 TEST(TomlReflection, RequiredWrapperThrowsOnEmptyAccess) {

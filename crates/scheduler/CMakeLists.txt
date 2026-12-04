@@ -1,11 +1,13 @@
 crate(
     NAME scheduler
     TYPE SHARED
-    DEPS
+    PUBLIC_DEPS
         primitive
-        magic_enum
         talos_log
         fmt::fmt
+        spdlog::spdlog
+    PRIVATE_DEPS
+        magic_enum
         TBB::tbb
         nlohmann_json::nlohmann_json
 )

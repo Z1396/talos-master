@@ -4,8 +4,8 @@
  * @file
  * @brief 单生产者多消费者「单槽版本化」缓冲区（SPMC latest-value buffer）
  *
- * ⚠️ 命名说明：类名沿用了历史名称 SpmcTripleBuffer，但本实现**不是三槽轮换的三缓冲**，
- * 也**不是无锁结构**。实际模型是：
+ * 命名说明：新名称为 SpmcLatestBuffer；SpmcTripleBuffer 仅为旧源码兼容别名。
+ * 本实现**不是三槽轮换的三缓冲**，也**不是无锁结构**。实际模型是：
  *   一个由读写自旋锁保护的单槽 shared_ptr + 单调递增的版本号 generation。
  *
  * ## 设计核心
@@ -82,7 +82,7 @@ inline constexpr std::size_t cache_line_bytes = 64;
  * 值拷贝，read_shared() 才是不拷贝的共享视图。
  *
  * ## 使用示例
- * auto [writer, reader] = SpmcTripleBuffer<Frame>::create();
+ * auto [writer, reader] = SpmcLatestBuffer<Frame>::create();
  *
  * // 生产者线程：写入新帧
  * writer.write(Frame{...});
@@ -107,7 +107,7 @@ template <typename T>
 /*std::copyable<T>
 类型可拷贝：既能拷贝构造、拷贝赋值，也支持移动（可拷贝必然可移动）。
 read() 需要返回 T 的拷贝，因此这里要求 copyable；只可移动的类型请改用 read_shared() 思路扩展。*/
-requires std::copyable<T> class SpmcTripleBuffer {
+requires std::copyable<T> class SpmcLatestBuffer {
     /**
      * @brief 读写分离自旋锁，优化多读者场景
      *
@@ -274,7 +274,7 @@ public:
         explicit operator bool() const noexcept { return valid(); }
 
     private:
-        friend class SpmcTripleBuffer;
+        friend class SpmcLatestBuffer;
         // 构造：绑定全局共享状态
         explicit Write(std::shared_ptr<State> s)
             : state_(std::move(s)) {}
@@ -439,7 +439,7 @@ public:
         explicit operator bool() const noexcept { return valid(); }
 
     private:
-        friend class SpmcTripleBuffer;
+        friend class SpmcLatestBuffer;
         explicit Read(std::shared_ptr<State> s)
             : state_(std::move(s)) {}
 
@@ -450,9 +450,9 @@ public:
     };
 
     // 禁用默认构造、拷贝
-    SpmcTripleBuffer()                                   = delete;
-    SpmcTripleBuffer(const SpmcTripleBuffer&)            = delete;
-    SpmcTripleBuffer& operator=(const SpmcTripleBuffer&) = delete;
+    SpmcLatestBuffer()                                = delete;
+    SpmcLatestBuffer(const SpmcLatestBuffer&)            = delete;
+    SpmcLatestBuffer& operator=(const SpmcLatestBuffer&) = delete;
 
     /**
      * @brief 静态工厂函数，创建一对写句柄+读句柄
@@ -463,5 +463,9 @@ public:
         return {Write<T>(state), Read<T>(state)};
     }
 };
+
+// 旧名称保留源码兼容；新代码使用与实际实现一致的 SpmcLatestBuffer。
+template <typename T>
+using SpmcTripleBuffer = SpmcLatestBuffer<T>;
 
 } // namespace talos::primitive

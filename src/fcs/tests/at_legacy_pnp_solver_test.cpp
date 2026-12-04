@@ -61,8 +61,9 @@ fcs::CameraConfig make_test_camera_config() {
  */
 std::vector<cv::Point3f> armor_model_points(fcs::ArmorType type) {
     // 尺寸单位 mm 转 m
-    constexpr double kSmallWidth  = 135.0 / 1000.0;  // 小装甲横向宽度
-    constexpr double kSmallHeight = 55.0 / 1000.0;   // 装甲灯条竖直高度
+    // 必须与 PnPSolver::build_model_points() 的生产模型保持一致。
+    constexpr double kSmallWidth  = 132.0 / 1000.0;  // 小装甲横向宽度
+    constexpr double kSmallHeight = 52.0 / 1000.0;   // 装甲灯条竖直高度
     constexpr double kLargeWidth  = 230.0 / 1000.0; // 大装甲横向宽度
     constexpr double kLargeHeight = 55.0 / 1000.0;
 

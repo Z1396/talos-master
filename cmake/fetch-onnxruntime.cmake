@@ -40,6 +40,17 @@ set(ONNXRUNTIME_ARCHIVE_NAME
 set(ONNXRUNTIME_URL
     "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/${ONNXRUNTIME_ARCHIVE_NAME}")
 
+# 当前 x86_64 包摘要来自本机固定版本缓存。其他平台必须通过
+# -DONNXRUNTIME_ARCHIVE_SHA256=<官方包 SHA-256> 显式提供，禁止未校验下载。
+if(ONNXRUNTIME_PLATFORM STREQUAL "linux-x64-gpu")
+  set(_ONNXRUNTIME_DEFAULT_SHA256
+      "cb7df7ee2ca0f962c7ce7c839aeae36223d146a91fb4646d62fb0046f297479f")
+else()
+  set(_ONNXRUNTIME_DEFAULT_SHA256 "")
+endif()
+set(ONNXRUNTIME_ARCHIVE_SHA256 "${_ONNXRUNTIME_DEFAULT_SHA256}" CACHE STRING
+    "SHA-256 for ${ONNXRUNTIME_ARCHIVE_NAME} (required on platforms without a pinned digest)")
+
 fetch_dependency(NAME onnxruntime
                  ZIP_URL "${ONNXRUNTIME_URL}"
                  ZIP_NAME "${ONNXRUNTIME_ARCHIVE_NAME}")

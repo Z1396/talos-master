@@ -127,8 +127,8 @@ struct TargetPhaseState {
 struct CandidateEvaluation {
     // 目标唯一键(敌方颜色+装甲编号)
     core::TargetKey key{};                   ///< 目标唯一键(敌方颜色+装甲编号)
-    // L3卡尔曼跟踪输出
-    L3::TrackerOutput tracker{};             ///< L3卡尔曼跟踪输出
+    // 仅在当前候选收集/决策调用期间有效，禁止跨帧保存。
+    const L3::TrackerOutput* tracker{nullptr}; ///< 当前帧跟踪输出的非拥有视图
     // 弹道解算后的瞄准预测结果
     TargetPrediction prediction{};           ///< 弹道解算后的瞄准预测结果
     // 五项加权打分分数
@@ -835,7 +835,7 @@ struct AimContext {
         // 设置候选目标键
         candidate.key        = key;
         // 设置跟踪器输出
-        candidate.tracker    = tracker;
+        candidate.tracker    = &tracker;
         // 设置弹道预测结果
         candidate.prediction = *prediction;
         // 计算五项加权打分
@@ -879,12 +879,12 @@ auto update_selected_phase_state(
     std::unordered_map<core::TargetKey, TargetPhaseState, core::TargetKeyHash>& phase_states)// 目标相位状态哈希表
     -> void {
     // 根据目标名称转换为装甲类型
-    selected.prediction.armor_type = cls_to_armor_type(selected.tracker.target_name);
+    selected.prediction.armor_type = cls_to_armor_type(selected.tracker->target_name);
 
     // 获取或创建该目标的相位状态引用
     auto& phase_state      = phase_states[selected.key];
     // 判断目标跳变是否活跃：正在跟踪且发生跳变
-    const bool jump_active = selected.tracker.is_tracking() && selected.tracker.target_jumped;
+    const bool jump_active = selected.tracker->is_tracking() && selected.tracker->target_jumped;
     // 判断是否需要保留跳变记忆：非单装甲阶段或跳变活跃
     const bool keep_jump_memory =
         selected.prediction.aim_phase != ArmorAimPhase::SingleArmor || jump_active;
@@ -1154,11 +1154,11 @@ auto write_hold_outputs(
 
     // ==========步骤7：生成规划器seed初始值==========
     // seed：给弹道/云台规划器的初始猜测值，用上一帧预测结果加速求解MPC
-    auto seed = make_planner_seed(selected.tracker, selected.prediction);
+    auto seed = make_planner_seed(*selected.tracker, selected.prediction);
 
     // ==========步骤8：生成目标快照Snapshot==========
     // 保存当前目标全部状态：位姿、预测、来源标记（GimbalPlanSource::Armor标记来源是装甲模块），供外部录制、可视化
-    auto snap = make_snapshot(selected.prediction, GimbalPlanSource::Armor, selected.tracker);
+    auto snap = make_snapshot(selected.prediction, GimbalPlanSource::Armor, *selected.tracker);
 
     // ==========步骤9：组装最终瞄准决策返回==========
     // intent：控制意图，送给武器/云台系统；snap状态快照；trace调试追踪信息

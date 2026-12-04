@@ -66,6 +66,9 @@ struct WeaponControllerConfig {
      */
     double reference_age_threshold_s{0.02};
 
+    /// 超过该时长未收到新控制意图，禁止开火并输出安全 Hold 指令（秒）。
+    double intent_timeout_s{0.1};
+
     /// MPC求解全套参数
     MpcSolverConfig mpc{};
 };

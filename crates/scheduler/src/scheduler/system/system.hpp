@@ -65,7 +65,7 @@ public:
      * @return bool true = 本系统写入了输出通道/组件；false = 无输出
      * @note 禁止动态绑定资源、禁止修改调度拓扑
      */
-    virtual bool run(World& world) noexcept = 0;
+    virtual bool run(World& world) = 0;
 
     /**
      * @brief 获取系统元数据
@@ -425,7 +425,7 @@ public:
      * 2. 用缓存参数调用原始业务函数
      * 3. 返回本帧是否产生输出
      */
-    bool run([[maybe_unused]] World& world) noexcept override {
+    bool run([[maybe_unused]] World& world) override {
         // 每帧清零输出标记
         written_ = false;
         /*```

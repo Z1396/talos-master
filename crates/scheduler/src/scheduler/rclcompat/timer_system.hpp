@@ -66,7 +66,7 @@ public:
      * 2. 执行业务回调，回调内部publish会校验上下文匹配
      * 3. 返回false：单次执行，无持续待处理任务
      */
-    bool run([[maybe_unused]] World& world) noexcept override {
+    bool run([[maybe_unused]] World& world) override {
         // 设置线程本地回调上下文，开启Publisher自动所有权绑定校验
         CallbackContextScope scope(this);
         callback_();

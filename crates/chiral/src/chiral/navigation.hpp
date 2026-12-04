@@ -5,6 +5,7 @@
 #include "chiral/chiral_endpoint.hpp"
 // 标准容器：定长栈数组，用于装甲高度缓存
 #include <array>
+#include <chrono>
 // C++20 类型约束concept，用于模板编译期类型校验
 #include <concepts>
 // 固定宽度整数类型：uint8_t / uint64_t 等无符号整数

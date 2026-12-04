@@ -1,6 +1,6 @@
 #pragma once
 // L5武器控制指令结构体 WeaponCommand
-#include "L5_weapon/fire_control.hpp"
+#include "core/control_contracts.hpp"
 // Chiral云台底层端点通信封装
 #include "chiral/gimbal.hpp"
 // 高速数据流包 QuantaPacket 传输调试/遥测数据
@@ -24,6 +24,9 @@
 #include <variant>
 
 namespace fcs::L1 {
+
+/// 输出前安全校验：角度/前馈必须有限，且开火建议必须携带有效非负距离。
+[[nodiscard]] bool valid_weapon_output(const L5::WeaponCommand& cmd) noexcept;
 
 // ============================================================================
 // IpcOutput：共享内存输出，对接Rust仿真模拟器

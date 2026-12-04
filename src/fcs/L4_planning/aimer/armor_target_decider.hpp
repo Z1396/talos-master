@@ -61,7 +61,7 @@ struct TargetSelectionScores {
  */
 struct ArmorTargetDeciderCandidate {
     core::TargetKey key{};            ///< 目标唯一标识
-    L3::TrackerOutput tracker{};      ///< 跟踪器输出（位置、姿态等）
+    const L3::TrackerOutput* tracker{nullptr}; ///< 当前帧跟踪输出的非拥有视图
     TargetSelectionScores scores{};   ///< 综合评分
 };
 

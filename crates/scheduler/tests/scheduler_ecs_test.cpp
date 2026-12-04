@@ -10,6 +10,7 @@
 #include <chrono>
 // C标准printf/硬退出
 #include <cstdio>
+#include <cstdlib>
 // fmt格式化库核心
 #include <fmt/core.h>
 // fmt标准类型格式化（std::string等）
@@ -60,6 +61,15 @@ struct FusionResult {
     // 融合输出X轴状态
     float state_x = 0.0f;
 };
+
+// 手写测试没有 GTest 断言，用全局失败计数确保任何 ERROR 都会反映到进程退出码。
+int g_test_failures = 0;
+
+#define TEST_ERROR(...)                     \
+    do {                                    \
+        ++g_test_failures;                  \
+        printf(__VA_ARGS__);                \
+    } while (false)
 
 // 话题空标签类型，用于区分不同业务通道（编译期唯一标识）
 struct ImuChannel {};
@@ -134,7 +144,7 @@ void test_scheduler_fixed_rate_and_pool() {
     auto build_result = scheduler.build();
     // 构建失败打印错误并直接返回
     if (!build_result) {
-        printf("  ERROR: Build failed: %s\n", fmt::format("{}", build_result.error()).c_str());
+        TEST_ERROR("  ERROR: Build failed: %s\n", fmt::format("{}", build_result.error()).c_str());
         return;
     }
 
@@ -174,7 +184,7 @@ void test_scheduler_fixed_rate_and_pool() {
     if (imu_ok && camera_ok && fusion_ok && notify_ok) {
         printf("  Fixed rate + Pool test passed!\n\n");
     } else {
-        printf("  ERROR: Test failed\n");
+        TEST_ERROR("  ERROR: Test failed\n");
         printf(
             "    imu_ok=%d camera_ok=%d fusion_ok=%d notify_ok=%d\n", imu_ok, camera_ok, fusion_ok,
             notify_ok);
@@ -247,7 +257,7 @@ void test_silent_vs_notify() {
     if (notify_match && silent_count.load() > notify_count.load() && sink_count.load() > 0) {
         printf("  Silent vs Notify test passed!\n\n");
     } else {
-        printf("  ERROR: Test failed\n");
+        TEST_ERROR("  ERROR: Test failed\n");
     }
 }
 
@@ -277,13 +287,13 @@ void test_multiple_writers_error() {
     auto result = scheduler.build();
     // 预期构建失败，成功则报错
     if (result) {
-        printf("  ERROR: Build should have failed with MultipleWritersError\n");
+        TEST_ERROR("  ERROR: Build should have failed with MultipleWritersError\n");
         return;
     }
 
     // 校验错误变体类型为多写入器错误
     if (!std::holds_alternative<talos::MultipleWritersError>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -323,13 +333,13 @@ void test_multiple_readers_error() {
 
     auto result = scheduler.build();
     if (result) {
-        printf("  ERROR: Build should have failed with MultipleReadersError\n");
+        TEST_ERROR("  ERROR: Build should have failed with MultipleReadersError\n");
         return;
     }
 
     // 校验错误类型
     if (!std::holds_alternative<talos::MultipleReadersError>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -372,7 +382,7 @@ void test_spmc_multiple_readers_ok() {
     // 构建预期成功
     auto result = scheduler.build();
     if (!result) {
-        printf("  ERROR: Build failed: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Build failed: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -399,13 +409,13 @@ void test_orphaned_reader_error() {
 
     auto result = scheduler.build();
     if (result) {
-        printf("  ERROR: Build should have failed with OrphanedReaderError\n");
+        TEST_ERROR("  ERROR: Build should have failed with OrphanedReaderError\n");
         return;
     }
 
     // 校验错误类型
     if (!std::holds_alternative<talos::OrphanedReaderError>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -436,12 +446,12 @@ void test_channel_kind_conflict() {
 
     auto result = scheduler.build();
     if (result) {
-        printf("  ERROR: Build should have failed with ChannelKindConflict\n");
+        TEST_ERROR("  ERROR: Build should have failed with ChannelKindConflict\n");
         return;
     }
 
     if (!std::holds_alternative<talos::ChannelKindConflict>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -487,12 +497,12 @@ void test_dependency_cycle_error() {
 
     auto result = scheduler.build();
     if (result) {
-        printf("  ERROR: Build should have failed with DependencyCycleError\n");
+        TEST_ERROR("  ERROR: Build should have failed with DependencyCycleError\n");
         return;
     }
 
     if (!std::holds_alternative<talos::DependencyCycleError>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -518,12 +528,12 @@ void test_unreachable_compute_error() {
 
     auto result = scheduler.build();
     if (result) {
-        printf("  ERROR: Build should have failed with UnreachableComputeSystemsError\n");
+        TEST_ERROR("  ERROR: Build should have failed with UnreachableComputeSystemsError\n");
         return;
     }
 
     if (!std::holds_alternative<talos::UnreachableComputeSystemsError>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -549,12 +559,12 @@ void test_too_many_compute_systems_error() {
 
     auto result = scheduler.build();
     if (result) {
-        printf("  ERROR: Build should have failed with TooManyComputeSystemsError\n");
+        TEST_ERROR("  ERROR: Build should have failed with TooManyComputeSystemsError\n");
         return;
     }
 
     if (!std::holds_alternative<talos::TooManyComputeSystemsError>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -605,7 +615,7 @@ void test_valid_dependency_chain() {
 
     auto result = scheduler.build();
     if (!result) {
-        printf("  ERROR: Build failed: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Build failed: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
@@ -636,7 +646,7 @@ void test_failed_safe_hot_add_leaves_scheduler_configuring() {
     // 第一次构建成功
     auto initial_build = scheduler.build();
     if (!initial_build) {
-        printf(
+        TEST_ERROR(
             "  ERROR: Initial build failed: %s\n",
             fmt::format("{}", initial_build.error()).c_str());
         return;
@@ -650,19 +660,19 @@ void test_failed_safe_hot_add_leaves_scheduler_configuring() {
 
     // 预期添加失败
     if (result) {
-        printf("  ERROR: hot_add_system should have failed with MultipleWritersError\n");
+        TEST_ERROR("  ERROR: hot_add_system should have failed with MultipleWritersError\n");
         return;
     }
 
     // 校验错误类型
     if (!std::holds_alternative<talos::MultipleWritersError>(result.error())) {
-        printf("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
+        TEST_ERROR("  ERROR: Wrong error type: %s\n", fmt::format("{}", result.error()).c_str());
         return;
     }
 
     // 校验调度器生命周期状态仍为配置中，不允许运行
     if (scheduler.lifecycle_state() != talos::Scheduler::LifecycleState::Configuring) {
-        printf(
+        TEST_ERROR(
             "  ERROR: Scheduler should have remained in Configuring state after failed hot-add\n");
         return;
     }
@@ -670,7 +680,7 @@ void test_failed_safe_hot_add_leaves_scheduler_configuring() {
     // 调用run()预期返回NotBuilt错误，禁止启动调度循环
     auto run_result = scheduler.run();
     if (run_result || run_result.error() != talos::SchedulerError::NotBuilt) {
-        printf("  ERROR: run() should have failed with NotBuilt after failed hot-add\n");
+        TEST_ERROR("  ERROR: run() should have failed with NotBuilt after failed hot-add\n");
         return;
     }
 
@@ -702,7 +712,7 @@ public:
     }
 
     // 周期执行返回false，无持续任务
-    bool run(talos::World&) noexcept override { return false; }
+    bool run(talos::World&) override { return false; }
 
     // 返回系统元数据
     const talos::SystemMeta& meta() const noexcept override { return meta_; }
@@ -719,14 +729,14 @@ void test_repeated_build_binds_custom_system_once() {
     auto idx_result =
         scheduler.add_system(std::make_unique<BindCountingFixedRateSystem>(bind_count));
     if (!idx_result) {
-        printf("  ERROR: add_system failed\n");
+        TEST_ERROR("  ERROR: add_system failed\n");
         return;
     }
 
     // 第一次构建，触发bind()
     auto first_build = scheduler.build();
     if (!first_build) {
-        printf("  ERROR: First build failed: %s\n", fmt::format("{}", first_build.error()).c_str());
+        TEST_ERROR("  ERROR: First build failed: %s\n", fmt::format("{}", first_build.error()).c_str());
         return;
     }
 
@@ -742,7 +752,7 @@ void test_repeated_build_binds_custom_system_once() {
     const auto count = bind_count.load(std::memory_order_relaxed);
     printf("  Bind count: %d\n", count);
     if (count != 1) {
-        printf("  ERROR: Expected bind() to run exactly once\n\n");
+        TEST_ERROR("  ERROR: Expected bind() to run exactly once\n\n");
         return;
     }
 
@@ -784,7 +794,7 @@ public:
             talos::ChannelMeta{
                 .type  = typeid(FusionResult),
                 .topic = typeid(CustomFusionOut),
-                .kind  = talos::spsc_writer,
+                .kind  = talos::channel_kind::spsc_writer,
             });
     }
 
@@ -796,7 +806,7 @@ public:
     }
 
     // 调度周期执行逻辑
-    bool run(talos::World& /*world*/) noexcept override {
+    bool run(talos::World& /*world*/) override {
         written_ = false;
         if (const auto cam = cam_in_.read()) {
             runs_->fetch_add(1, std::memory_order_relaxed);
@@ -832,14 +842,14 @@ void test_custom_system_injection() {
     // 注入完全自定义融合系统
     auto idx_result = scheduler.add_system(std::make_unique<CustomFusionSystem>(custom_runs));
     if (!idx_result) {
-        printf("  ERROR: add_system failed\n");
+        TEST_ERROR("  ERROR: add_system failed\n");
         return;
     }
 
     // 构建拓扑
     auto build_result = scheduler.build();
     if (!build_result) {
-        printf("  ERROR: Build failed: %s\n", fmt::format("{}", build_result.error()).c_str());
+        TEST_ERROR("  ERROR: Build failed: %s\n", fmt::format("{}", build_result.error()).c_str());
         return;
     }
 
@@ -853,7 +863,7 @@ void test_custom_system_injection() {
     const auto runs = custom_runs.load(std::memory_order_relaxed);
     printf("  Custom system runs: %d\n", runs);
     if (runs <= 0) {
-        printf("  ERROR: Expected custom system to run at least once.\n\n");
+        TEST_ERROR("  ERROR: Expected custom system to run at least once.\n\n");
         return;
     }
     printf("  Custom System Injection test passed!\n\n");
@@ -887,8 +897,12 @@ int main() {
     test_custom_system_injection();
 
     printf("==========================================\n");
-    printf("  All scheduler tests completed!\n");
+    if (g_test_failures == 0) {
+        printf("  All scheduler tests passed!\n");
+    } else {
+        printf("  Scheduler tests failed: %d error(s)\n", g_test_failures);
+    }
     printf("==========================================\n\n");
 
-    return 0;
+    return g_test_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

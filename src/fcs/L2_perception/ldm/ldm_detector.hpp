@@ -35,6 +35,11 @@ namespace fcs::L2::ldm {
  * 封装完整大符识别流水线：颜色掩码提取灯条Blob → 聚类 → PCA分层配对 → 网格候选筛选 → 输出检测结果
  * 所有图像处理接口对外暴露，内部私有存储全局检测阈值配置
  */
+/// 测试/诊断入口：对已完成聚类与局部坐标标注的光斑构建不重叠灯对。
+/// 生产代码通过 detect() 内部调用；公开此函数仅用于验证有界匹配契约。
+[[nodiscard]] std::vector<LightPair>
+    build_light_pairs_for_test(const std::vector<LightBlob>& blobs, const LdmDetectorConfig& config);
+
 class LdmDetector {
 public:
     /**

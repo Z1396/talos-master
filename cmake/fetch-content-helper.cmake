@@ -24,16 +24,33 @@ include(FetchContent)
 # Private helpers
 # =============================================================================
 
-function(_download_and_cache zip_url zip_name)
+function(_verify_archive_sha256 archive_path expected_sha256)
+    if(NOT expected_sha256)
+        message(FATAL_ERROR
+            "Refusing unverified archive ${archive_path}; pass SHA256 to fetch_dependency "
+            "or set the platform-specific <NAME>_ARCHIVE_SHA256 cache variable.")
+    endif()
+    string(TOLOWER "${expected_sha256}" expected_sha256)
+    file(SHA256 "${archive_path}" actual_sha256)
+    if(NOT actual_sha256 STREQUAL expected_sha256)
+        message(FATAL_ERROR
+            "SHA256 mismatch for ${archive_path}\n"
+            "  expected: ${expected_sha256}\n"
+            "  actual:   ${actual_sha256}\n"
+            "Remove the corrupted cache or update the pinned digest after review.")
+    endif()
+endfunction()
+
+function(_download_and_cache zip_url zip_name expected_sha256)
     set(local_zip "${CMAKE_CURRENT_SOURCE_DIR}/3dparty/${zip_name}")
 
     if(EXISTS "${local_zip}")
-        # Check for corrupted zero-byte file
         file(SIZE "${local_zip}" file_size)
         if(file_size EQUAL 0)
-            message(WARNING "Cached file ${local_zip} is corrupted (0 bytes), re-downloading...")
+            message(WARNING "Cached file ${local_zip} is empty, re-downloading...")
             file(REMOVE "${local_zip}")
         else()
+            _verify_archive_sha256("${local_zip}" "${expected_sha256}")
             return()
         endif()
     endif()
@@ -45,18 +62,22 @@ function(_download_and_cache zip_url zip_name)
 
     list(GET status 0 status_code)
     if(NOT status_code EQUAL 0)
+        file(REMOVE "${local_zip}")
         message(FATAL_ERROR "Failed to download ${zip_url}:\n${log}")
     endif()
 
-    message(STATUS "Cached to: ${local_zip}")
+    _verify_archive_sha256("${local_zip}" "${expected_sha256}")
+    message(STATUS "Cached and SHA256-verified: ${local_zip}")
 endfunction()
 
-function(_fetch_dependency_from_zip name zip_url zip_name)
-    _download_and_cache("${zip_url}" "${zip_name}")
+function(_fetch_dependency_from_zip name zip_url zip_name expected_sha256)
+    _download_and_cache("${zip_url}" "${zip_name}" "${expected_sha256}")
     set(local_zip "${CMAKE_CURRENT_SOURCE_DIR}/3dparty/${zip_name}")
-    message(STATUS "Using cached ${name}: ${local_zip}")
-    #FetchContent_Declare(${name} URL "${local_zip}" SYSTEM)
-    FetchContent_Declare(${name} URL "${local_zip}")
+    message(STATUS "Using verified ${name}: ${local_zip}")
+    FetchContent_Declare(${name}
+        URL "${local_zip}"
+        URL_HASH "SHA256=${expected_sha256}"
+    )
     FetchContent_MakeAvailable(${name})
 endfunction()
 
@@ -96,7 +117,7 @@ endfunction()
 function(fetch_dependency)
     cmake_parse_arguments(ARG
         ""
-        "NAME;REPO;VERSION;COMMIT;GIT_REPOSITORY;GIT_TAG;ZIP_URL;ZIP_NAME"
+        "NAME;REPO;VERSION;COMMIT;GIT_REPOSITORY;GIT_TAG;ZIP_URL;ZIP_NAME;SHA256"
         ""
         ${ARGN})
 
@@ -138,5 +159,17 @@ function(fetch_dependency)
         _build_archive_url(ARG_ZIP_URL "${ARG_REPO}" "${_ref}")
     endif()
 
-    _fetch_dependency_from_zip("${ARG_NAME}" "${ARG_ZIP_URL}" "${ARG_ZIP_NAME}")
+    string(TOUPPER "${ARG_NAME}" _name_upper)
+    set(_hash_cache_var "${_name_upper}_ARCHIVE_SHA256")
+    if(NOT ARG_SHA256 AND DEFINED ${_hash_cache_var})
+        set(ARG_SHA256 "${${_hash_cache_var}}")
+    endif()
+    if(NOT ARG_SHA256)
+        message(FATAL_ERROR
+            "fetch_dependency(${ARG_NAME}): SHA256 is required for ZIP archives. "
+            "Set ${_hash_cache_var} for ${ARG_ZIP_NAME}.")
+    endif()
+
+    _fetch_dependency_from_zip(
+        "${ARG_NAME}" "${ARG_ZIP_URL}" "${ARG_ZIP_NAME}" "${ARG_SHA256}")
 endfunction()

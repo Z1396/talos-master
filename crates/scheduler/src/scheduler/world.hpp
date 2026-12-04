@@ -865,7 +865,8 @@ private:
     ResourceStore resources_;                            // 全局资源管理器
     ChannelStore channels_;                              // 通信通道管理器（CAN/内部总线）
     std::atomic<bool> resource_structure_frozen_{false}; // 原子标记：资源结构是否冻结
-    std::shared_ptr<WorldLifetimeToken> lifetime_token_; // 生命周期令牌
+    std::shared_ptr<WorldLifetimeToken> lifetime_token_ =
+        std::make_shared<WorldLifetimeToken>(); // 生命周期令牌，World 存活期间保持有效
 
     /**
      * @brief 校验资源结构是否可修改

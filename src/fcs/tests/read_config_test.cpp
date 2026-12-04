@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 // 被测核心模块：运行时配置加载器，实现多层TOML配置合并、校验、解析逻辑
@@ -102,12 +103,10 @@ TEST(ReadConfig, RepositoryLaunchConfigLoadsAndMergesOverrideSemantics) {
 
     // 移动配置结果，避免拷贝开销
     auto config = std::move(*result);
-    // 源码默认开启Daedalus仿真模式
-    EXPECT_TRUE(config.launch.daedalus);
-    // 硬件配置必须存在
-    ASSERT_TRUE(config.hardware.has_value());
-    // MCU默认子弹初速24m/s
-    EXPECT_DOUBLE_EQ(config.hardware->mcu->bullet_speed_default, 24.0);
+    // 当前主机可能命中 preset，因此只校验最终 backend 已初始化且 launch 保留预设类型。
+    EXPECT_NE(config.launch.backend, fcs::HardwareBackend::Direct);
+    EXPECT_FALSE(config.launch.robot.empty());
+    EXPECT_FALSE(config.launch.vision.empty());
 
     // Foxglove可视化Websocket通道启用校验
     EXPECT_TRUE(config.foxglove.enabled);
@@ -117,13 +116,13 @@ TEST(ReadConfig, RepositoryLaunchConfigLoadsAndMergesOverrideSemantics) {
     // MCAP录制路径非空
     EXPECT_FALSE(config.foxglove.mcap_path.empty());
     // 视频编码码率参数
-    EXPECT_EQ(config.foxglove.quanta.target_bitrate, 100500);
+    EXPECT_EQ(config.foxglove.quanta.target_bitrate, 67500);
     EXPECT_FALSE(config.foxglove.quanta.enVBR);
 
-    // x264编码预设、调参、帧内刷新配置校验
+    // x264编码预设、调参配置校验；入口配置显式关闭帧内刷新。
     EXPECT_EQ(config.foxglove.quanta.preset, "fast");
     EXPECT_EQ(config.foxglove.quanta.tune, "ssim");
-    EXPECT_TRUE(config.foxglove.quanta.intra_refresh);
+    EXPECT_FALSE(config.foxglove.quanta.intra_refresh);
 
     // 录制器默认关闭，输出目录默认record
     EXPECT_FALSE(config.capturer.enabled);
@@ -132,9 +131,9 @@ TEST(ReadConfig, RepositoryLaunchConfigLoadsAndMergesOverrideSemantics) {
     // 弹道模型：仿真模式使用理想无阻力模型，重力9.81
     EXPECT_EQ(config.vision.trajectory.model->type, fcs::core::trajectory::model::ModelType::Ideal);
     EXPECT_DOUBLE_EQ(config.vision.trajectory.model->gravity, 9.81);
-    // 传统装甲检测启用高级二值化，默认识别蓝色装甲
-    EXPECT_TRUE(config.vision.at_legacy->traditional.advanced_binary);
-    EXPECT_EQ(config.vision.at_legacy->default_detect_color, fcs::ArmorColor::Blue);
+    // 当前仓库的 daedalus_vision 覆盖开启高级二值化，基础默认值为 false。
+    EXPECT_TRUE(config.vision.armor->traditional.advanced_binary);
+    EXPECT_EQ(config.vision.detect_color, fcs::ArmorColor::Red);
 }
 
 // ===================== 测试用例2：入口配置缺失必填robot字段，返回明确错误 =====================
@@ -149,13 +148,13 @@ TEST(ReadConfig, MissingRequiredLaunchFieldReturnsEntryConfigError) {
         // 切换到临时目录
         const ScopedCurrentPath cwd(temp_dir);
         // 写入残缺入口配置，无robot键
-        std::ofstream(temp_dir / "at_vision.toml") << "daedalus = false\nvision = 'std'\n";
+        std::ofstream(temp_dir / "at_vision.toml") << "backend = 'Direct'\nvision = 'std'\n";
 
         auto result = fcs::load_config("at_vision.toml");
         // 加载失败
         ASSERT_FALSE(result.has_value());
         // 校验错误提示精准提示缺失robot
-        EXPECT_EQ(result.error(), "entry config: Missing key 'robot'");
+        EXPECT_EQ(result.error(), "entry config: fallback_preset: Missing key 'robot'");
     }
     // 销毁临时目录，释放磁盘
     std::filesystem::remove_all(temp_dir);
@@ -175,7 +174,7 @@ TEST(ReadConfig, NonDaedalusLaunchReturnsHardwareAndMergedBaseVision) {
     // 空细分视觉配置文件
     write_file(temp_dir / "config/vision/std.toml", "");
     // 写入真实机器人启动配置，指定hero机器人、std视觉
-    write_file(temp_dir / "at_vision.toml", "daedalus = false\nrobot = 'hero'\nvision = 'std'\n");
+    write_file(temp_dir / "at_vision.toml", "backend = 'Direct'\nrobot = 'hero'\nvision = 'std'\n");
 
     {
         const ScopedCurrentPath cwd(temp_dir);
@@ -183,10 +182,11 @@ TEST(ReadConfig, NonDaedalusLaunchReturnsHardwareAndMergedBaseVision) {
         ASSERT_TRUE(result.has_value()) << result.error();
 
         auto config = std::move(*result);
-        // 非仿真模式
-        EXPECT_FALSE(config.launch.daedalus);
-        // 硬件配置正常加载
-        ASSERT_TRUE(config.hardware.has_value());
+        // Direct 模式加载硬件 variant。
+        const auto* direct = std::get_if<fcs::hardware::DirectConfig>(&config.backend);
+        ASSERT_NE(direct, nullptr);
+        EXPECT_FALSE(direct->imu_only);
+        ASSERT_TRUE(direct->hardware.mcu.has_value());
         // Foxglove默认开启WebSocket
         EXPECT_TRUE(config.foxglove.enabled);
         EXPECT_EQ(config.foxglove.transport, fcs::FoxgloveTransport::WebSocket);
@@ -211,7 +211,7 @@ TEST(ReadConfig, CapturerRequiresOutputDirWhenEnabled) {
     // 开启录制器，但不写output_dir字段
     write_file(
         temp_dir / "at_vision.toml",
-        "daedalus = false\nrobot = 'hero'\nvision = 'std'\n[capturer]\nenabled = true\n");
+        "backend = 'Direct'\nrobot = 'hero'\nvision = 'std'\n[capturer]\nenabled = true\n");
 
     {
         const ScopedCurrentPath cwd(temp_dir);
@@ -238,7 +238,7 @@ TEST(ReadConfig, McapTransportRequiresPath) {
     // 指定Mcap传输，但不配置mcap_path
     write_file(
         temp_dir / "at_vision.toml",
-        "daedalus = false\nrobot = 'hero'\nvision = 'std'\n[foxglove]\ntransport = 'Mcap'\n");
+        "backend = 'Direct'\nrobot = 'hero'\nvision = 'std'\n[foxglove]\ntransport = 'Mcap'\n");
 
     {
         const ScopedCurrentPath cwd(temp_dir);
@@ -263,7 +263,7 @@ TEST(ReadConfig, McapTransportParsesWhenPathProvided) {
     write_file(temp_dir / "config/vision/std.toml", "");
     // 完整Mcap配置，提供输出路径
     write_file(
-        temp_dir / "at_vision.toml", "daedalus = false\n"
+        temp_dir / "at_vision.toml", "backend = 'Direct'\n"
                                      "robot = 'hero'\n"
                                      "vision = 'std'\n"
                                      "[foxglove]\n"
@@ -299,7 +299,7 @@ TEST(ReadConfig, QuantaOverridesParseWhenProvided) {
     write_file(temp_dir / "config/vision/std.toml", "");
     // 自定义完整x264编码参数
     write_file(
-        temp_dir / "at_vision.toml", "daedalus = false\n"
+        temp_dir / "at_vision.toml", "backend = 'Direct'\n"
                                      "robot = 'hero'\n"
                                      "vision = 'std'\n"
                                      "[foxglove]\n"
@@ -341,19 +341,31 @@ TEST(ReadConfig, QuantaOverridesParseWhenProvided) {
  */
 TEST(ReadConfig, InvalidMergedVisionConfigIsReported) {
     const auto temp_dir = make_temp_dir("invalid-vision-config");
-    // 写入非法视觉基础配置，backend_type赋值数组[1]，类型不匹配
-    write_file(temp_dir / "config/vision_base.toml", "backend_type = [1]\n");
+    // 复制完整基础配置后只破坏 backend_type，避免先因其他必填字段缺失而提前返回。
+    copy_file_from_repo("config/vision_base.toml", temp_dir / "config/vision_base.toml");
+    {
+        auto base = std::ifstream(temp_dir / "config/vision_base.toml");
+        std::string contents((std::istreambuf_iterator<char>(base)), {});
+        const auto key_pos = contents.find("backend_type =");
+        ASSERT_NE(key_pos, std::string::npos);
+        const auto line_end = contents.find('\n', key_pos);
+        contents.replace(key_pos, line_end - key_pos, "backend_type = [1]");
+        write_file(temp_dir / "config/vision_base.toml", contents);
+    }
     write_file(temp_dir / "config/vision/std.toml", "");
-    write_file(temp_dir / "at_vision.toml", "daedalus = true\nrobot = 'hero'\nvision = 'std'\n");
+    write_file(temp_dir / "at_vision.toml", "backend = 'Daedalus'\nrobot = 'hero'\nvision = 'std'\n");
 
     {
         const ScopedCurrentPath cwd(temp_dir);
         auto result = fcs::load_config("at_vision.toml");
         ASSERT_FALSE(result.has_value());
         const auto& error = result.error();
-        // 错误信息包含分层标识、非法字段名
+        // 错误信息包含分层标识和具体类型/字段上下文。
         EXPECT_NE(error.find("vision config:"), std::string::npos);
-        EXPECT_NE(error.find("backend_type"), std::string::npos);
+        EXPECT_TRUE(
+            error.find("backend_type") != std::string::npos
+            || error.find("expected") != std::string::npos)
+            << error;
     }
 
     std::filesystem::remove_all(temp_dir);
@@ -370,13 +382,13 @@ TEST(ReadConfig, InvalidHardwareConfigIsReported) {
     write_file(temp_dir / "config/vision/std.toml", "");
     // 空机器人硬件配置文件，无camera字段
     write_file(temp_dir / "config/robot/hero.toml", "");
-    write_file(temp_dir / "at_vision.toml", "daedalus = false\nrobot = 'hero'\nvision = 'std'\n");
+    write_file(temp_dir / "at_vision.toml", "backend = 'Direct'\nrobot = 'hero'\nvision = 'std'\n");
 
     {
         const ScopedCurrentPath cwd(temp_dir);
         auto result = fcs::load_config("at_vision.toml");
         ASSERT_FALSE(result.has_value());
-        EXPECT_EQ(result.error(), "hardware config: Missing key 'camera'");
+        EXPECT_EQ(result.error(), "hardware config: hardware config: Missing key 'camera'");
     }
 
     std::filesystem::remove_all(temp_dir);

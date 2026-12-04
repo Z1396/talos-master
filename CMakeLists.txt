@@ -59,7 +59,8 @@ set(TALOS_INSTALL_BIN_DIR "${PROJECT_SOURCE_DIR}/bin")
 #如果路径不存在也不会报错，尽可能规范化路径字符串。
 get_filename_component(PROJECT_SOURCE_DIR_ABS "${CMAKE_SOURCE_DIR}" REALPATH)
 
-# GCC/Clang专属编译参数：路径脱敏，报错/日志中绝对源码路径替换为空，保护开发环境目录结构
+# 将二进制内 __FILE__/调试路径中的项目绝对路径映射为相对路径；不处理终端日志文本。
+option(TALOS_REDACT_BUILD_PATHS "Redact absolute source paths from binaries" ON)
 #语法规则
 #-fmacro-prefix-map=OLD=NEW
 #含义：编译过程中，把源码里所有出现的 OLD 字符串替换成 NEW。
@@ -72,8 +73,11 @@ get_filename_component(PROJECT_SOURCE_DIR_ABS "${CMAKE_SOURCE_DIR}" REALPATH)
 # -fdebug-prefix-map：只改调试信息（gdb 断点、addr2line 看到的源码路径）
 # -ffile-prefix-map=A=B = 同时开启上面两个，一次性替换宏 + 调试符号路径
 # 你这条只处理运行时打印的文件名字符串，不影响 gdb 调试路径。
-if (CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    add_compile_options(-fmacro-prefix-map=${PROJECT_SOURCE_DIR_ABS}/=)
+if (TALOS_REDACT_BUILD_PATHS AND
+    (CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+    add_compile_options(
+        -fmacro-prefix-map=${PROJECT_SOURCE_DIR_ABS}/=
+        -fdebug-prefix-map=${PROJECT_SOURCE_DIR_ABS}/=)
 endif()
 
 # ==============================================================================
@@ -84,6 +88,12 @@ option(ENABLE_ASAN "Enable AddressSanitizer for memory leak detection" OFF)
 
 if(ENABLE_ASAN)
     message(STATUS "AddressSanitizer: ENABLED")
+    if(ENABLE_TSAN)
+        message(FATAL_ERROR "ENABLE_ASAN and ENABLE_TSAN are mutually exclusive")
+    endif()
+    if(ENABLE_COVERAGE)
+        message(FATAL_ERROR "ENABLE_ASAN and ENABLE_COVERAGE are mutually exclusive")
+    endif()
     # 全局编译参数
     add_compile_options(
         -fsanitize=address          # 开启地址内存检测
@@ -108,6 +118,9 @@ option(ENABLE_TSAN "Enable ThreadSanitizer for data race detection" OFF)
 
 if(ENABLE_TSAN)
     message(STATUS "ThreadSanitizer: ENABLED")
+    if(ENABLE_COVERAGE)
+        message(FATAL_ERROR "ENABLE_TSAN and ENABLE_COVERAGE are mutually exclusive")
+    endif()
     add_compile_options(
         -fsanitize=thread
         -fno-omit-frame-pointer
@@ -118,6 +131,24 @@ if(ENABLE_TSAN)
     message(STATUS "  Link flags:    -fsanitize=thread -g3")
 else()
     message(STATUS "ThreadSanitizer: DISABLED")
+endif()
+
+option(ENABLE_COVERAGE "Enable source-based coverage instrumentation" OFF)
+if(ENABLE_COVERAGE)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options(-fprofile-instr-generate -fcoverage-mapping -O0 -g)
+        add_link_options(-fprofile-instr-generate)
+        set(TALOS_COVERAGE_PROFILE_FORMAT "llvm")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(--coverage -O0 -g)
+        add_link_options(--coverage)
+        set(TALOS_COVERAGE_PROFILE_FORMAT "gcov")
+    else()
+        message(FATAL_ERROR "ENABLE_COVERAGE is only supported by Clang or GCC")
+    endif()
+    message(STATUS "Coverage: ENABLED (${TALOS_COVERAGE_PROFILE_FORMAT})")
+else()
+    message(STATUS "Coverage: DISABLED")
 endif()
 
 # 将项目cmake目录加入CMake模块搜索路径，find_package可直接读取cmake下依赖配置文件
@@ -471,19 +502,31 @@ target_include_directories(fcs PUBLIC
         $<$<TARGET_EXISTS:TensorRT::TensorRT>:${TensorRT_INCLUDE_DIRS}>
 )
 
-# CUDA运行时标记，存在则链接cuda库，统一宏标记
-if(CUDA_FOUND)
-    target_link_libraries(fcs PUBLIC ${CUDA_LIBRARIES})
-    target_include_directories(fcs SYSTEM PUBLIC ${CUDA_INCLUDE_DIRS})
-    target_compile_definitions(fcs PUBLIC TALOS_HAS_CUDA_RUNTIME=0)
-    message(STATUS "Linking with CUDA runtime: ${CUDA_LIBRARIES}")
+option(TALOS_ENABLE_CUDA_PREPROCESS "Compile TensorRT CUDA letterbox preprocessing" OFF)
+if(TALOS_ENABLE_CUDA_PREPROCESS)
+    if(NOT CUDA_FOUND)
+        message(FATAL_ERROR "TALOS_ENABLE_CUDA_PREPROCESS=ON but CUDA was not found")
+    endif()
+    enable_language(CUDA)
+    target_sources(fcs PRIVATE src/fcs/L2_perception/armor/backends/letterbox.cu)
+    target_link_libraries(fcs PRIVATE ${CUDA_LIBRARIES})
+    target_include_directories(fcs SYSTEM PRIVATE ${CUDA_INCLUDE_DIRS})
+    target_compile_definitions(fcs PRIVATE TALOS_HAS_CUDA_RUNTIME=1)
+    message(STATUS "TensorRT CUDA preprocessing enabled: ${CUDA_LIBRARIES}")
 else()
-    target_compile_definitions(fcs PUBLIC TALOS_HAS_CUDA_RUNTIME=0)
+    # TensorRT 的 CPU 预处理分支仍需要 CUDA runtime 的 memcpy/stream API。
+    target_compile_definitions(fcs PRIVATE TALOS_HAS_CUDA_RUNTIME=0)
 endif()
 
 # TensorRT编译宏开关
 if(TensorRT_FOUND)
     target_compile_definitions(fcs PUBLIC TALOS_HAS_TENSORRT=1)
+    if(CUDA_FOUND)
+        target_link_libraries(fcs PRIVATE ${CUDA_LIBRARIES})
+        target_include_directories(fcs SYSTEM PRIVATE ${CUDA_INCLUDE_DIRS})
+    else()
+        message(FATAL_ERROR "TensorRT found but CUDA runtime is unavailable")
+    endif()
     message(STATUS "TensorRT support enabled")
 else()
     target_compile_definitions(fcs PUBLIC TALOS_HAS_TENSORRT=0)
@@ -503,7 +546,8 @@ endif()
 # 临时关闭数组越界告警，适配第三方数值库
 target_compile_options(fcs PRIVATE -Wno-error=array-bounds)
 
-# 依赖链路：PUBLIC对外暴露，PRIVATE仅内部实现使用
+# 依赖链路：PUBLIC 仅保留公开头文件所需依赖；驱动与推理实现尽量 PRIVATE。
+# 当前 output_interface.hpp / camera_interface.hpp 仍直接暴露设备类型，因此硬件库暂列 PUBLIC。
 target_link_libraries(fcs PUBLIC
         toml_std
         fast_tf
@@ -516,17 +560,18 @@ target_link_libraries(fcs PUBLIC
         ipc
         chiral
         ${OpenCV_LIBS}
-        onnxruntime::onnxruntime
-        # TensorRT库存在时才链接
+        # TensorRT 配置枚举与后端类型仍出现在公开头文件中。
         $<$<TARGET_EXISTS:TensorRT::TensorRT>:TensorRT::TensorRT>
         $<$<TARGET_EXISTS:TensorRT::nvonnxparser>:TensorRT::nvonnxparser>
 PRIVATE
         lieplusplus
+        onnxruntime::onnxruntime
 )
 
 if(OpenVINO_FOUND)
-    target_compile_definitions(fcs PUBLIC TALOS_HAS_OPENVINO=1)
-    target_link_libraries(fcs PUBLIC openvino::runtime)
+    # 该宏只在 ort.cpp 实现内使用，不向 fcs 使用者传播。
+    target_compile_definitions(fcs PRIVATE TALOS_HAS_OPENVINO=1)
+    target_link_libraries(fcs PRIVATE openvino::runtime)
     set_property(TARGET fcs APPEND PROPERTY BUILD_RPATH
             "/opt/intel/openvino_2024.6.0/runtime/lib/intel64")
 endif()
@@ -598,8 +643,11 @@ if(TALOS_BUILD_TESTING)
             fast_tf
             nlohmann_json::nlohmann_json
         )
-        # 注册CTest测试用例，支持ctest批量执行
+        # 录制器等组件按部署约定从当前目录读取 at_vision.toml/config。
         add_test(NAME ${test_name} COMMAND ${test_name})
+        set_tests_properties(${test_name} PROPERTIES
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+            TIMEOUT 120)
     endforeach()
 endif()
 

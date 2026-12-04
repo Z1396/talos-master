@@ -196,8 +196,9 @@ include(${CMAKE_CURRENT_LIST_DIR}/fetch-onnxruntime.cmake)
 
 # 本地zip加载fmt 12.0.0，规避系统低版本fmt与Clang21 consteval语法冲突
 fetch_dependency(NAME fmt
-                 ZIP_URL "${CMAKE_SOURCE_DIR}/3dparty/fmt-12.0.0.zip"
-                 ZIP_NAME "fmt-12.0.0.zip")
+                 ZIP_URL "https://github.com/fmtlib/fmt/archive/refs/tags/12.0.0.zip"
+                 ZIP_NAME "fmt-12.0.0.zip"
+                 SHA256 "ae441df73376055c796ad54a265b6cd23b9bfe79b614e9663436562faae52466")
 # fmt编译为静态库，不生成动态so
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
@@ -206,8 +207,9 @@ set(SPDLOG_FMT_EXTERNAL ON CACHE BOOL "" FORCE)
 set(SPDLOG_ENABLE_PCH ON CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 fetch_dependency(NAME spdlog
-                 ZIP_URL "${CMAKE_SOURCE_DIR}/3dparty/spdlog-1.15.1.zip"
-                 ZIP_NAME "spdlog-1.15.1.zip")
+                 ZIP_URL "https://github.com/gabime/spdlog/archive/refs/tags/v1.15.1.zip"
+                 ZIP_NAME "spdlog-1.15.1.zip"
+                 SHA256 "322c144e24abee5d0326ddbe5bbc0e0c39c85ac8c2cb3c90d10290a85428327a")
 
 # JSON解析库，使用系统安装版本
 find_package(nlohmann_json REQUIRED)
@@ -233,7 +235,8 @@ find_package(Eigen3 3.3 REQUIRED NO_MODULE)
 # TOML配置文件解析库，从github拉取指定commit版本
 fetch_dependency(NAME tomlplusplus
                  REPO marzer/tomlplusplus
-                 VERSION 1c8b7466e4946fcc3bf20484c0e1d001202cca5a)
+                 VERSION 1c8b7466e4946fcc3bf20484c0e1d001202cca5a
+                 SHA256 "9e3c8e3ed8b659ee35f7ce9c7c4e37f170c3f451ef1a57d48b123d90e5ee0e1e")
 
 # TBB多线程并发库，自定义编译配置并清理警告
 include(cmake/tbb.cmake)
@@ -284,7 +287,8 @@ endif ()
 # libusb USB设备通信库，拉取源码手动编译静态库，不使用系统动态库
 fetch_dependency(NAME libusb
                  REPO libusb/libusb
-                 VERSION v1.0.30)
+                 VERSION v1.0.30
+                 SHA256 "543a61dbc8878435c096aec6543d51ff73f6a80743621c66ecab2ba1eb66a974")
 FetchContent_GetProperties(libusb SOURCE_DIR TALOS_LIBUSB_SOURCE_DIR)
 
 # 创建libusb编译生成配置头文件目录
@@ -443,6 +447,13 @@ else ()
 endif ()
 message(STATUS "Foxglove platform: ${FOXGLOVE_PLATFORM}")
 set(FOXGLOVE_VERSION "v0.23.0")
+
+# 官方 Release digest（2026-10 核对）；新增平台时必须补对应 SHA-256。
+set(FOXGLOVE_SHA256_aarch64-apple-darwin "b5e3dbf876aa4b89705d1b7f3e88f00c0f93d67453ffa8ac91a5cfb0b0eac7cc")
+set(FOXGLOVE_SHA256_aarch64-unknown-linux-gnu "974b8f71471d5de0fcf64456b84070753464498a17c387f47b13e805c41ea3a0")
+set(FOXGLOVE_SHA256_x86_64-unknown-linux-gnu "2fb6be2c63b6cbf85f1929e820f3da278650ce7627f6a6f451e5c6dd1b7adb63")
+set(FOXGLOVE_ARCHIVE_SHA256 "${FOXGLOVE_SHA256_${FOXGLOVE_PLATFORM}}" CACHE STRING
+    "SHA-256 for foxglove-${FOXGLOVE_VERSION}-cpp-${FOXGLOVE_PLATFORM}.zip")
 
 # 拉取对应平台预编译Foxglove可视化SDK压缩包
 fetch_dependency(NAME foxglove

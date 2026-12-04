@@ -44,6 +44,27 @@ struct L1L2SetupResult {
     bool imu_only{false};       ///< 是否为 ImuOnly 模式（无相机，只有 MCU/云台输出）
 };
 
+/// 启动阶段与硬件设备无关的后端能力，供 L1/L2 初始化和算法注册共用。
+struct BackendCapabilities {
+    bool camera_enabled{true};
+    bool mcu_enabled{true};
+    bool weapon_algorithm_enabled{true};
+    bool imu_only{false};
+};
+
+[[nodiscard]] inline BackendCapabilities
+    backend_capabilities(const hardware::HardwareBackendConfig& backend) noexcept {
+    if (const auto* direct = std::get_if<hardware::DirectConfig>(&backend)) {
+        return {
+            .camera_enabled = !direct->imu_only,
+            .mcu_enabled = !direct->camera_only,
+            .weapon_algorithm_enabled = !direct->imu_only,
+            .imu_only = direct->imu_only,
+        };
+    }
+    return {};
+}
+
 /**
  * @brief L1/L2初始化可选开关
  */
