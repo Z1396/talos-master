@@ -188,9 +188,79 @@ auto HikInput::now_ns() const noexcept -> uint64_t {
 }
 
 // ============================================================================
+// DahuaInput：大华/华睿 IMVApi 直采实现，行为与 HikInput 对齐
+// ============================================================================
+
+DahuaInput::DahuaInput(
+    std::unique_ptr<dahua::ImageCapturer> camera, CameraConfig info,
+    dahua::ImageCapturer::CameraProfile profile,
+    std::chrono::duration<float, std::micro> exposure_time,
+    std::optional<std::string> device_name) noexcept
+    : camera_(std::move(camera))
+    , info_(std::move(info))
+    , profile_(profile)
+    , exposure_time_ns_(
+          static_cast<uint64_t>(
+              std::chrono::duration_cast<std::chrono::nanoseconds>(exposure_time).count()))
+    , device_name_(std::move(device_name)) {}
+
+auto DahuaInput::try_recv() noexcept -> std::optional<Frame> {
+    using namespace std::chrono_literals;
+    auto result = camera_->read(1ms);
+    if (!result) {
+        return std::nullopt;
+    }
+    return Frame{
+        .seq          = seq_++,
+        .timestamp_ns = now_ns(),
+        .image        = std::move(*result),
+    };
+}
+
+auto DahuaInput::recv(const std::chrono::milliseconds timeout) noexcept
+    -> std::expected<Frame, InputError> {
+    auto result = camera_->read(timeout);
+    if (!result) {
+        // USB 拔出时 IsOpen/IsGrabbing 可能仍为 true，因此不能只看 valid()；
+        // 驱动已经把致命错误码标记为 not grabbing，这里再兜底判断一次。
+        const bool disconnected =
+            dahua::is_disconnect_error(result.error()) || !camera_->valid();
+        if (disconnected) {
+            if (retry_ > 0) {
+                --retry_;
+                const char* name = device_name_ ? device_name_->c_str() : nullptr;
+                auto cam         = dahua::ImageCapturer::create(profile_, name);
+                if (!cam) {
+                    return std::unexpected(cam.error());
+                }
+                camera_ = std::move(cam.value());
+            }
+            return std::unexpected(Disconnected{result.error().what()});
+        }
+        return std::unexpected(result.error());
+    }
+
+    retry_ = kReconnectRetryLimit;
+    return Frame{
+        .seq          = seq_++,
+        .timestamp_ns = now_ns(),
+        .image        = std::move(*result),
+    };
+}
+
+auto DahuaInput::camera_info() const noexcept -> const CameraConfig& {
+    return info_;
+}
+
+auto DahuaInput::now_ns() const noexcept -> uint64_t {
+    const auto now = clock::now_ns();
+    return now - (exposure_time_ns_ / 2);
+}
+
+// ============================================================================
 // CameraInterface：顶层统一相机接口，使用 std::variant 做多态封装
-// mode_ 是 variant，内部要么存 IpcInput，要么存 HikInput
-// 上层调用完全不需要关心底层是IPC共享内存还是直连海康相机
+// mode_ 是 variant，内部存 IpcInput / HikInput / DahuaInput
+// 上层调用完全不需要关心底层是IPC共享内存还是直连海康/大华相机
 // ============================================================================
 
 CameraInterface::CameraInterface(InputMode mode) noexcept
@@ -290,6 +360,148 @@ auto CameraInterface::create_hik(const CameraConfig& config) noexcept
     // 封装 HikInput 再塞进顶层 CameraInterface
     return CameraInterface(HikInput(
         std::move(*result), config, profile, profile.exposure_time, config.profile.device_name));
+}
+
+/**
+ * 创建大华/华睿 IMVApi 直连模式相机
+ * 参数复用 [camera.profile] 里的海康那套字段，只有驱动实现不同
+ */
+auto CameraInterface::create_dahua(const CameraConfig& config) noexcept
+    -> std::expected<CameraInterface, InputError> {
+    dahua::ImageCapturer::CameraProfile profile;
+    profile.trigger_mode = config.profile.trigger_mode;
+    profile.invert_image = config.profile.invert_image;
+
+    // 大华专用覆盖优先；没填 [camera.dahua] 时继续用海康的 [camera.profile] 参数
+    const uint32_t exposure_us =
+        config.dahua.exposure_time_us.value_or(config.profile.exposure_time_us);
+    const double gain = config.dahua.gain.value_or(config.profile.gain);
+    profile.exposure_time = std::chrono::duration<float, std::micro>(exposure_us);
+    profile.gain          = static_cast<float>(gain);
+    profile.white_balance_auto = config.dahua.white_balance_auto;
+
+    switch (config.profile.rotate_angle) {
+    case hikcamera::RotateType::None: profile.rotate_type = dahua::RotateType::None; break;
+    case hikcamera::RotateType::Clockwise90:
+        profile.rotate_type = dahua::RotateType::Clockwise90;
+        break;
+    case hikcamera::RotateType::Clockwise180:
+        profile.rotate_type = dahua::RotateType::Clockwise180;
+        break;
+    case hikcamera::RotateType::Clockwise270:
+        profile.rotate_type = dahua::RotateType::Clockwise270;
+        break;
+    }
+
+    const char* name = config.profile.device_name ? config.profile.device_name->c_str() : nullptr;
+    auto result      = dahua::ImageCapturer::create(profile, name);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+
+    // 大华独立标定优先；没有 [camera.dahua] 标定时才回退到 [camera] 的海康内参。
+    CameraConfig info = config;
+    if (!config.dahua.camera_matrix.empty()) {
+        if (config.dahua.camera_matrix.size() != 9) {
+            return std::unexpected(ConfigError{
+                "[camera.dahua] camera_matrix must contain exactly 9 numbers"});
+        }
+        info.camera_matrix = Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(
+            config.dahua.camera_matrix.data());
+    }
+    if (!config.dahua.distort_coefficient.empty()) {
+        if (config.dahua.distort_coefficient.size() != 5) {
+            return std::unexpected(ConfigError{
+                "[camera.dahua] distort_coefficient must contain exactly 5 numbers"});
+        }
+        info.distort_coefficient = Eigen::Map<const Eigen::Matrix<double, 1, 5>>(
+            config.dahua.distort_coefficient.data());
+    }
+
+    // 大华实际分辨率可能和海康 TOML 里的 width/height 不同。
+    // 这里用实际值覆盖 CameraConfig，避免下游拿到错误的分辨率；
+    // 内参必须与大华标定分辨率匹配，否则 PnP 会有系统误差。
+    auto actual = (*result)->get_width_height();
+    if (!actual) {
+        return std::unexpected(actual.error());
+    }
+    auto [width, height] = *actual;
+    if (width <= 0 || height <= 0) {
+        return std::unexpected(ConfigError{"dahua reported invalid resolution"});
+    }
+
+    if (config.dahua.calibrated_width
+        && *config.dahua.calibrated_width != static_cast<uint32_t>(width)) {
+        const auto msg = fmt::format(
+            "dahua calibrated_width={} but actual width={}; recalibrate or fix [camera.dahua]",
+            *config.dahua.calibrated_width, width);
+        if (config.dahua.strict_calibration) {
+            return std::unexpected(ConfigError{msg});
+        }
+        SPDLOG_WARN("{}", msg);
+    }
+    if (config.dahua.calibrated_height
+        && *config.dahua.calibrated_height != static_cast<uint32_t>(height)) {
+        const auto msg = fmt::format(
+            "dahua calibrated_height={} but actual height={}; recalibrate or fix [camera.dahua]",
+            *config.dahua.calibrated_height, height);
+        if (config.dahua.strict_calibration) {
+            return std::unexpected(ConfigError{msg});
+        }
+        SPDLOG_WARN("{}", msg);
+    }
+
+    if (!config.dahua.camera_matrix.empty()
+        && (!config.dahua.calibrated_width || !config.dahua.calibrated_height)) {
+        SPDLOG_WARN(
+            "dahua camera_matrix provided without calibrated_width/height; "
+            "assuming it matches actual {}x{}",
+            width, height);
+    }
+
+    if (info.width != static_cast<uint32_t>(width)
+        || info.height != static_cast<uint32_t>(height)) {
+        SPDLOG_WARN(
+            "dahua actual resolution {}x{} differs from config {}x{}; "
+            "use actual resolution for downstream, please recalibrate intrinsics",
+            width, height, info.width, info.height);
+        info.width  = static_cast<uint32_t>(width);
+        info.height = static_cast<uint32_t>(height);
+    }
+
+    if (config.dahua.camera_matrix.empty()) {
+        const auto msg = fmt::format(
+            "dahua calibration matrix not provided; PnP will use [camera] matrix for {}x{} "
+            "while actual image is {}x{}; add [camera.dahua] camera_matrix / "
+            "distort_coefficient / calibrated_width / calibrated_height",
+            config.width, config.height, info.width, info.height);
+        if (config.dahua.strict_calibration) {
+            return std::unexpected(ConfigError{msg});
+        }
+        SPDLOG_WARN("{}", msg);
+    }
+
+    return CameraInterface(DahuaInput(
+        std::move(*result), std::move(info), profile, profile.exposure_time,
+        config.profile.device_name));
+}
+
+/**
+ * 按 camera_type 自动选择相机驱动
+ * TOML 示例：
+ *   [camera]
+ *   camera_type = "dahua"   # "hikrobot" | "dahua"
+ */
+auto CameraInterface::create(const CameraConfig& config) noexcept
+    -> std::expected<CameraInterface, InputError> {
+    if (config.camera_type == "dahua") {
+        return create_dahua(config);
+    }
+    if (config.camera_type.empty() || config.camera_type == "hikrobot") {
+        return create_hik(config);
+    }
+    return std::unexpected(
+        ConfigError{fmt::format("unknown camera_type: '{}'", config.camera_type)});
 }
 
 } // namespace fcs::L1

@@ -316,6 +316,7 @@ add_subdirectory(crates/chiral)     # 双向IPC进程间通信模块
 # 硬件驱动层
 add_subdirectory(crates/hardware/at_gimbal)    # AT系列云台控制驱动
 add_subdirectory(crates/hardware/hik_camera_driver) # 海康工业相机SDK封装
+add_subdirectory(crates/hardware/dahua_camera_driver) # 大华/华睿 IMVApi 工业相机SDK封装
 add_subdirectory(crates/hardware_daedalus)   # 底层硬件抽象统一接口
 
 # ==============================================================================
@@ -557,6 +558,7 @@ target_link_libraries(fcs PUBLIC
         Ceres::ceres
         talos_gimbal
         hikcamera
+        dahuacamera
         ipc
         chiral
         ${OpenCV_LIBS}
@@ -823,6 +825,7 @@ set(TALOS_INSTALL_TARGETS
         quanta
         scheduler
         hikcamera
+        dahuacamera
         fcs
         fcs_visualization
         ${PROJECT_NAME}
@@ -873,6 +876,27 @@ if(TALOS_HIK_RUNTIME_LIB_DIR AND EXISTS "${TALOS_HIK_RUNTIME_LIB_DIR}")
     # 过滤av/sw开头FFMPEG库，避免重复拷贝
     list(FILTER TALOS_HIK_RUNTIME_LIBS EXCLUDE REGEX "/lib/[^/]*/lib(av|sw)")
     foreach(_lib IN LISTS TALOS_HIK_RUNTIME_LIBS)
+        talos_install_shared_library("${_lib}")
+    endforeach()
+endif()
+
+# ------------------------------
+# 自动复制大华/华睿 IMVApi SDK 运行时动态库
+# 包含 libMVSDK、转码库、log4cpp、libusb 以及 GenICam 依赖
+# ------------------------------
+if(DAHUA_SDK_LIB_DIR AND EXISTS "${DAHUA_SDK_LIB_DIR}")
+    file(GLOB TALOS_DAHUA_RUNTIME_LIBS
+        "${DAHUA_SDK_LIB_DIR}/*.so"
+        "${DAHUA_SDK_LIB_DIR}/*.so.*"
+    )
+    if(EXISTS "${DAHUA_SDK_LIB_DIR}/GenICam/bin/Linux64_x64")
+        file(GLOB TALOS_DAHUA_GENICAM_RUNTIME_LIBS
+            "${DAHUA_SDK_LIB_DIR}/GenICam/bin/Linux64_x64/*.so"
+            "${DAHUA_SDK_LIB_DIR}/GenICam/bin/Linux64_x64/*.so.*"
+        )
+        list(APPEND TALOS_DAHUA_RUNTIME_LIBS ${TALOS_DAHUA_GENICAM_RUNTIME_LIBS})
+    endif()
+    foreach(_lib IN LISTS TALOS_DAHUA_RUNTIME_LIBS)
         talos_install_shared_library("${_lib}")
     endforeach()
 endif()

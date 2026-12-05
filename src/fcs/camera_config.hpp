@@ -11,6 +11,8 @@
 #include <optional>
 // 标准字符串
 #include <string>
+// 动态数组：大华相机标定矩阵/畸变系数用 vector 表达“未提供”
+#include <vector>
 
 // magic_enum：编译期枚举反射库，可以不用宏，直接获取枚举名称字符串
 #include <magic_enum.hpp>
@@ -49,6 +51,34 @@ struct CameraProfileConfig {
 };
 
 /**
+ * @brief 大华/华睿 IMVApi 专用覆盖参数
+ *
+ * 不填时回退到 [camera.profile] 里的海康参数，保证切换相机时只改 camera_type
+ * 即可跑起来；需要针对大华调曝光/增益/白平衡时，再在 [camera.dahua] 里覆盖。
+ */
+struct DahuaProfileConfig {
+    // 曝光时间（微秒）；为空时使用 [camera.profile].exposure_time_us
+    std::optional<uint32_t> exposure_time_us{};
+    // 增益；为空时使用 [camera.profile].gain
+    std::optional<double> gain{};
+    // 白平衡模式："Off" | "Once" | "Continuous"
+    // 默认 Once：启动时自动白平衡一次，避免大华默认手动比例导致偏黄
+    std::string white_balance_auto{"Once"};
+
+    // 大华专属标定（可选）。空数组表示未提供，沿用 [camera] 的海康内参；
+    // 用 vector 而不是 optional<Eigen::Matrix>，避免 TOML 反射解析的 Eigen 构造歧义。
+    // camera_matrix 按行展开 9 个元素，distort_coefficient 为 k1,k2,p1,p2,k3。
+    std::vector<double> camera_matrix{};
+    std::vector<double> distort_coefficient{};
+    // 标定时的分辨率，用于校验相机实际输出；避免内参和图像尺寸不是同一套
+    std::optional<uint32_t> calibrated_width{};
+    std::optional<uint32_t> calibrated_height{};
+    // true：没有大华标定或标定分辨率与实际不符时直接拒绝启动；
+    // false：仅打印强警告，方便还没标定完时先联调画面
+    bool strict_calibration{false};
+};
+
+/**
  * @brief 相机完整配置结构体
  * 分为两大块：标定参数（几何） + 相机硬件参数（采集配置）
  */
@@ -69,6 +99,11 @@ struct CameraConfig {
     uint32_t height{1080};
     // 子结构体：相机采集硬件参数
     CameraProfileConfig profile{};
+    // 大华专用覆盖参数（可选）
+    DahuaProfileConfig dahua{};
+    // 相机驱动类型："hikrobot"（默认）| "dahua"
+    // 只需改 TOML 的 [camera] camera_type 即可在海康/大华之间切换
+    std::string camera_type{"hikrobot"};
 };
 
 } // namespace fcs

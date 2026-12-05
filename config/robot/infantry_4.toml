@@ -9,6 +9,10 @@ distort_coefficient = [-0.022426, 0.23621, 0.00142727, 0.00490628, -0.343924] # 
 width = 1440 # 图像宽度
 height = 1080 # 图像高度 
 
+# 相机驱动类型："hikrobot"（海康）| "dahua"（大华/华睿 IMVApi）
+# 只改这一行即可切换驱动；大华实际分辨率会被驱动读取并覆盖到 CameraConfig
+camera_type = "dahua"
+
 # [calibration_info]
 # rms_error = 0.349039   # 内参标定均方根误差（2026-11-13，31组样本）
 # num_samples = 31       # 标定使用样本数量
@@ -18,6 +22,20 @@ trigger_mode = false     # 是否使用外部触发模式
 invert_image = false     # 是否翻转图像
 exposure_time_us = 5000  # 曝光时间(微秒)
 gain = 16.0              # 相机增益
+
+# 大华专用覆盖参数（可选；不填则沿用上面 [camera.profile] 的海康参数）
+[camera.dahua]
+exposure_time_us = 2000    # 10ms，50Hz灯光下减少频闪
+gain = 8.0                  # 大华增益范围 1~32
+white_balance_auto = "Once" # "Off" | "Once" | "Continuous"
+
+# 大华 1280x1024 标定后把下面几项填上；不填会继续用上面的海康 1440x1080 内参，
+# PnP 会有系统误差。strict_calibration=true 时尺寸/内参不匹配会直接拒绝启动。
+# camera_matrix = [fx, 0, cx, 0, fy, cy, 0, 0, 1]
+# distort_coefficient = [k1, k2, p1, p2, k3]
+# calibrated_width = 1280
+# calibrated_height = 1024
+# strict_calibration = true
 
 [extrinsic.gimbal_yaw.gimbal_pitch]
 translation = [-0.00563, 0, 0.08139] # 云台pitch坐标到云台yaw坐标的平移偏移

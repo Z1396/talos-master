@@ -399,6 +399,29 @@ else ()
     message(STATUS "HIK SDK not found at: ${HIK_SDK_ROOT}")
 endif ()
 
+# 大华/华睿 IMVApi 工业相机SDK路径定义
+# 优先使用仓库内 3dparty/dahua_sdk，其次使用官方默认安装路径
+set(DAHUA_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/3dparty/dahua_sdk")
+if (NOT EXISTS "${DAHUA_SDK_ROOT}/include/IMVApi.h"
+    AND EXISTS "/opt/HuarayTech/MVviewer/include/IMVApi.h")
+    set(DAHUA_SDK_ROOT "/opt/HuarayTech/MVviewer")
+endif ()
+
+set(DAHUA_SDK_LIB_DIR "")
+if (EXISTS "${DAHUA_SDK_ROOT}/lib/amd64/libMVSDK.so")
+    set(DAHUA_SDK_LIB_DIR "${DAHUA_SDK_ROOT}/lib/amd64")
+elseif (EXISTS "${DAHUA_SDK_ROOT}/lib/m64x86/libMVSDK.so")
+    set(DAHUA_SDK_LIB_DIR "${DAHUA_SDK_ROOT}/lib/m64x86")
+elseif (EXISTS "${DAHUA_SDK_ROOT}/lib/libMVSDK.so")
+    set(DAHUA_SDK_LIB_DIR "${DAHUA_SDK_ROOT}/lib")
+endif ()
+
+if (DAHUA_SDK_LIB_DIR)
+    message(STATUS "Dahua IMVApi SDK found at: ${DAHUA_SDK_ROOT}")
+else ()
+    message(STATUS "Dahua IMVApi SDK not found at: ${DAHUA_SDK_ROOT}")
+endif ()
+
 # Axera AX650嵌入式NPU推理SDK配置，要求部署到/soc目录
 unset(AXERA_INCLUDE_DIRS CACHE)
 unset(AXERA_SYS_LIBRARY CACHE)

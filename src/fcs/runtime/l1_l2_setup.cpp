@@ -753,11 +753,14 @@ std::expected<L1L2SetupResult, std::string> setup_l1(
                     SPDLOG_INFO("imu-only backend: skip hikrobot camera");
                     return {};
                 }
-                SPDLOG_INFO("initializing hikrobot camera...");
-                auto input_result = fcs::L1::CameraInterface::create_hik(cfg.hardware.camera);
-                if (!input_result) { // 海康相机打开失败
+                SPDLOG_INFO(
+                    "initializing camera (type={})...", cfg.hardware.camera->camera_type);
+                auto input_result = fcs::L1::CameraInterface::create(cfg.hardware.camera);
+                if (!input_result) { // 相机打开失败
                     return std::unexpected(
-                        fmt::format("init hikrobot camera: {}", input_result.error()));
+                        fmt::format(
+                            "init {} camera: {}", cfg.hardware.camera->camera_type,
+                            input_result.error()));
                 }
                 // 构造相机接口，接管海康相机
                 camera =
@@ -829,11 +832,18 @@ std::expected<L1L2SetupResult, std::string> setup_l1(
         (talos::spmc_mut<ImageFrame, ImageChannelTopic> cam_out) {
             // 读取相机图像帧
             using namespace std::chrono_literals;
-            // 阻塞读取图像帧，最长阻塞1s超时
-            const auto frame = camera->recv(1s);
-            // 读取失败（超时/断连），打日志直接return
+            // 200ms 足够覆盖 10ms 曝光；断线时也不会把调度线程卡 1 秒
+            const auto frame = camera->recv(200ms);
+            // 读取失败（超时/断连），限流打日志后直接 return
             if (!frame) [[unlikely]] {
-                SPDLOG_ERROR("read camera: {}", frame.error());
+                static std::atomic<int64_t> last_error_log_ns{0};
+                const auto now_ticks =
+                    std::chrono::steady_clock::now().time_since_epoch().count();
+                const auto last = last_error_log_ns.load(std::memory_order_relaxed);
+                if (now_ticks - last >= 1'000'000'000LL) {
+                    SPDLOG_ERROR("read camera: {}", frame.error());
+                    last_error_log_ns.store(now_ticks, std::memory_order_relaxed);
+                }
                 return;
             }
             // 取出当前帧号

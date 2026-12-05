@@ -390,8 +390,8 @@ inline void publish_jpeg_image(
     FoxgloveServer& server, const cv::Mat& image_bgr, uint64_t timestamp_ns) noexcept {
     // 压缩后的图像数据缓冲区
     std::vector<uint8_t> compressed;
-    // JPEG质量45，平衡带宽与清晰度;IMWRITE_JPEG_QUALITY：jpeg压缩质量参数，范围0-100，值越大压缩率越高，质量越差
-    std::vector<int> params{cv::IMWRITE_JPEG_QUALITY, 45};
+    // JPEG质量80，优先保证 1280x1024 原图的细节；带宽不足时可调回 45~60
+    std::vector<int> params{cv::IMWRITE_JPEG_QUALITY, 80};
     // 图像编码失败直接丢弃
     /*cv::imencode：将图像编码为指定格式,然后压缩到compressed缓冲区中，返回是否成功*/
     if (!cv::imencode(".jpg", image_bgr, compressed, params)) {
