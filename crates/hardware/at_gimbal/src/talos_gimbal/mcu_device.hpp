@@ -41,7 +41,7 @@ public:
      */
     [[nodiscard]] static std::expected<McuDeviceHandle, std::string>
         create_usb(uint16_t vendor_id, std::optional<uint16_t> product_id) noexcept {
-        // 新建USB设备实例
+        // 新建USB设备实例UsbDevice    = Stm32Impl<Stm32Parser>;
         auto device = std::make_unique<UsbDevice>();
         // 执行USB设备连接
         if (auto result = device->connect(vendor_id, product_id); !result) {

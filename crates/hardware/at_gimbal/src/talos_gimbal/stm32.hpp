@@ -237,7 +237,7 @@ struct Stm32Impl {
             SPDLOG_INFO("usb mcu connected (vendor_id={:#06x}, product_id={:#06x})", vid_, pid_);
             // std::expected<void>成功返回空对象
             return {};
-        }
+    }
 
 
     /**
@@ -252,6 +252,7 @@ struct Stm32Impl {
         // 非阻塞处理libusb异步事件
         timeval tv{0, 0};
         // libusb_handle_events_timeout_completed：轮询libusb事件，等待10ms，返回处理的事件数量
+        // 0：没有事件可处理，1：有事件可处理，-1：错误
         libusb_handle_events_timeout_completed(ctx_, &tv, nullptr);
 
         // 标记需要重连，执行重连逻辑
@@ -372,7 +373,6 @@ private:
                         "libusb_alloc_transfer(vendor_id={:#06x}, product_id={:#06x}): {}", vid_, pid_,
                         libusb_error_text(LIBUSB_ERROR_NO_MEM)));
             }
-
             //----------------------------------------------------------------------
             // API：libusb_fill_bulk_transfer
             // 原型：
@@ -484,9 +484,11 @@ private:
      * 收到MCU数据、传输失败、取消传输都会触发
      */
     static void LIBUSB_CALL on_rx_complete(libusb_transfer* tr) noexcept {
+        // 从transfer用户数据指针获取Stm32Impl实例指针
         auto self = static_cast<Stm32Impl*>(tr->user_data);
 
         // 传输被主动取消，通知等待线程
+        // LIBUSB_TRANSFER_CANCELLED 表示传输被主动取消，不是错误状态
         if (tr->status == LIBUSB_TRANSFER_CANCELLED) [[unlikely]] {
             self->notify_transfer_done();
             return;
@@ -501,6 +503,7 @@ private:
         // 传输异常失败，标记需要重连
         if (tr->status != LIBUSB_TRANSFER_COMPLETED) [[unlikely]] {
             SPDLOG_WARN("usb rx transfer failed (status={})", static_cast<int>(tr->status));
+            // .store() 方法将状态设置为NeedsReconnect，通知等待线程重连
             self->state_.store(State::NeedsReconnect, std::memory_order_release);
             self->notify_transfer_done();
             return;
@@ -510,6 +513,7 @@ private:
         if (tr->actual_length > 0 && !self->first_rx_) [[likely]] {
             Parser::parse(std::span(reinterpret_cast<std::byte*>(tr->buffer), tr->actual_length));
         }
+        // 标记首次接收数据包已处理，后续数据包直接解析
         self->first_rx_ = false;
 
         // 重新提交异步接收，持续等待下一包数据
@@ -685,7 +689,6 @@ private:
                     "libusb_get_device_list(vendor_id={:#06x}): {}", vid,
                     libusb_error_text(static_cast<int>(cnt))));
         }
-
         /**
         * scoped_exit RAII守卫（自定义工具类）
         * 离开作用域的时候自动执行lambda：libusb_free_device_list(list, 1)
@@ -757,8 +760,8 @@ private:
     mutable std::mutex device_mtx_;                            // 发送接口互斥锁，保护设备句柄
 
     // 异步传输销毁同步锁+条件变量
-    std::mutex mtx_;
-    std::condition_variable cv_;
+    std::mutex mtx_;                                            // 异步传输销毁互斥锁
+    std::condition_variable cv_;                               // 异步传输销毁条件变量
     bool transfer_active_ = false;                             // 异步传输是否正在运行
 };
 // 编译期校验：满足Device概念约束，可被上层McuDeviceHandle variant托管

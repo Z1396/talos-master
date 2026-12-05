@@ -202,6 +202,7 @@ public:
         }
 
         // 取出帧元数据（序号、分辨率、buffer索引、格式）
+        // 为什么需要解引用两次？因为slot是一个TripleBuffer对象，需要解引用两次才能访问到实际的图像元数据
         const auto& img_meta = **slot;
 
         // 根据buffer_id计算像素数据在图像池内的内存偏移
@@ -214,7 +215,25 @@ public:
         else if (img_meta.format == 2)
             cv_type = CV_8UC1; // 单通道灰度图
 
-        // 构造零拷贝cv::Mat，仅记录尺寸、类型、内存地址，不分配像素缓存
+        /***这一行默认不会拷贝 `img_data` 的内存，`cv::Mat` 只是接管这块原始指针，共享内存。
+        拆开看：
+        const cv::Mat image(
+            static_cast<int>(img_meta.height),
+            static_cast<int>(img_meta.width),
+            cv_type,
+            img_data);
+        匹配的构造函数签名：
+        cv::Mat(int rows, int cols, int type, void* data, size_t step = AUTO_STEP);
+        重点：
+
+        - 第 4 个参数 `void* data`：**直接存传入指针，不分配新内存、不拷贝像素**；
+        - `Mat` 的 `refcount` 引用计数不管理这块内存！这个构造不会自动给你分配、不会自动 `free`；
+        - 你的 `img_data` 生命周期必须比 `image` 更长。一旦 `img_data` 被释放，`image` 就变成野指针，访问 UB。
+
+        区分两个容易搞混的行为：
+        1. 上面这种带 `data` 指针的构造：**共享内存，不拷贝**
+        2. `cv::Mat::clone()` / `cv::Mat::copyTo()`：才会真正分配新内存、拷贝一份*/
+        //这个 `cv::Mat`：是一套 “地址 + 图像元信息” 的包装，**它指向你原来的 `img_data`，没有自己新分配像素内存**。
         const cv::Mat image(
             static_cast<int>(img_meta.height), static_cast<int>(img_meta.width), cv_type, img_data);
 

@@ -26,33 +26,47 @@ struct flatten {
 
     // -------------------------- 取值get接口 --------------------------
     // 左值对象获取内部T引用
+    // 例：flatten<B> b = {123}; b.get() = 123;
     [[nodiscard]] constexpr T& get() noexcept { return value; }
     // const左值对象获取const T引用
+    // 例：const flatten<B> b = {123}; b.get() = 123;
     [[nodiscard]] constexpr const T& get() const noexcept { return value; }
 
     // -------------------------- 箭头重载 -> 便捷访问内部成员 --------------------------
     // 非const左值，支持 wrapper->member 直接访问T内部字段
+    // 例：flatten<B> b = {123}; b->member = 123.member;
     [[nodiscard]] constexpr T* operator->() noexcept { return &value; }
+    // const左值对象获取const T指针
+    // 例：const flatten<B> b = {123}; b->member = 123.member;
     [[nodiscard]] constexpr const T* operator->() const noexcept { return &value; }
 
     // -------------------------- 解引用重载 * 直接取出T --------------------------
+    // 相当于 wrapper* 直接取出内部T引用，无需解引用
+    // 例：flatten<B> b = {123}; b* = 123;
     [[nodiscard]] constexpr T& operator*() noexcept { return value; }
+    // const左值对象获取const T引用
+    // 例：const flatten<B> b = {123}; b* = 123;
     [[nodiscard]] constexpr const T& operator*() const noexcept { return value; }
 
     // -------------------------- 隐式类型转换：自动转T引用/右值引用 --------------------------
     // 左值对象隐式转为 T&
+    // 例：flatten<B> b = {123123}; b =  123;
     constexpr operator T&() & noexcept { return value; }
     // const左值对象隐式转为 const T&
+    // 例：const flatten<B> b = {123123}; b =  123;
     constexpr operator const T&() const& noexcept { return value; }
     // 右值对象隐式转为 T&&，自动std::move转移资源，减少拷贝
+    // 例：flatten<B> b = {123123}; b =  123;
     constexpr operator T&&() && noexcept { return std::move(value); }
     // const右值对象隐式转为 const T&&
+    // 例：const flatten<B> b = {123123}; b =  123;
     constexpr operator const T&&() const&& noexcept { return std::move(value); }
 
     // -------------------------- 赋值运算符重载 --------------------------
     // 拷贝赋值：接收普通左值T
     constexpr flatten& operator=(const T& rhs) {
         value = rhs;
+        // 在该成员函数内*this 指向当前对象rhs，- `this` → 指针，值 = 当前调用对象的地址 `*this` → 解引用，得到这个地址上的对象
         return *this;
     }
     // 移动赋值：接收T右值，noexcept由T的移动赋值是否无抛决定

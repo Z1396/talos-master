@@ -698,7 +698,7 @@ std::expected<TargetPrediction, std::string> Aimer::aim_generic_rune(
     // 计算图像延迟（当前时间 - 目标时间戳）
     double image_delay       = static_cast<double>(current_ns - target.timestamp_ns) * 1e-9;
     // 总延迟 = 图像延迟 + 配置延迟
-    const double total_delay = image_delay + config_.delay; //
+    const double total_delay = image_delay + config_.delay; // 单位：秒
 
     // 定义飞行时间精化lambda
     const auto refine_total_prediction_time = [&]() noexcept {

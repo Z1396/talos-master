@@ -170,8 +170,7 @@ void initialize_vision_resources(talos::World& world, const VisionConfig& vision
 }
 
 void register_algorithm_systems(
-    talos::Scheduler& scheduler, RuntimeConfig& config, const CameraConfig& camera_config,
-    bool imu_only) {
+    talos::Scheduler& scheduler, RuntimeConfig& config, const CameraConfig& camera_config, bool imu_only) {
     L2::register_detection_systems(scheduler);
     L2::ldm::register_ldm_systems(scheduler, std::move(config.vision.ldm), camera_config);
     rune::register_rune_detection_systems(scheduler, std::move(config.vision.rune_detector));
@@ -321,7 +320,7 @@ void register_algorithm_systems(
     CPU
     GPU*/
     auto backend_handle_result = L2::create_detector_backend_handle(config.vision.armor.get());
-    // 推理引擎创建失败，返回错误终止启动
+    // 推理引擎创建失败，返回错误终止启动流程
     if (!backend_handle_result) {
         return std::unexpected(
             fmt::format("创建装甲检测推理后端失败: {}", backend_handle_result.error()));
@@ -363,7 +362,6 @@ void register_algorithm_systems(
 /*---------------------------------------------------------------------------------------------------------------------------*/
 /*-----------------------------------          开始注册systems                 -----------------------------------------------*/
 /*---------------------------------------------------------------------------------------------------------------------------*/
-
     // ===================== 步骤8：自上而下分层注册全部ECS业务系统 =====================
     // L2感知层：装甲检测、LDM大符、Rune旋转能量机关图像任务
     /*L2

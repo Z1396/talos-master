@@ -404,8 +404,10 @@ static talos_gimbal::ReceiveCapabilitiesData g_capabilities_data{};
  * @param reported MCU上报原始能力数据包
  */
 void apply_mcu_capabilities(
-    core::capabilities_mut capabilities, core::following_mut following,
-    const talos_gimbal::ReceiveCapabilitiesData& reported, const uint64_t now_ns) noexcept {
+    core::capabilities_mut capabilities, 
+    core::following_mut following,
+    const talos_gimbal::ReceiveCapabilitiesData& reported, 
+    const uint64_t now_ns) noexcept {
     // 校验数据包帧头帧尾，非法包直接丢弃
     if (reported.header.sof != talos_gimbal::HeaderFrame::SoF()
         || reported.eof != talos_gimbal::HeaderFrame::EoF()) [[unlikely]] {
@@ -428,12 +430,10 @@ void apply_mcu_capabilities(
     const auto previous = capabilities->load();
     auto next           = static_cast<core::CapabilityMask>(previous & ~mcu_controlled);
     if (reported.data.power_rune != 0U) {
-        next =
-            static_cast<core::CapabilityMask>(next | core::capability_bit(core::Capability::Rune));
+        next = static_cast<core::CapabilityMask>(next | core::capability_bit(core::Capability::Rune));
     }
     if (reported.data.quanta != 0U) {
-        next = static_cast<core::CapabilityMask>(
-            next | core::capability_bit(core::Capability::Quanta));
+        next = static_cast<core::CapabilityMask>(next | core::capability_bit(core::Capability::Quanta));
     }
     // 能力无变化直接返回
     if (next == previous) {
@@ -775,6 +775,7 @@ std::expected<L1L2SetupResult, std::string> setup_l1(
     // ImuOnly 没有相机：直接用机器人硬件配置里的标定值，保证下游资源齐全
     CameraConfig cam_info{};
     bool imu_only = false;
+    // std::get_if：根据variant类型判断是否为指定类型
     if (const auto* direct = std::get_if<hardware::DirectConfig>(&cfg)) {
         imu_only = direct->imu_only;
         if (imu_only) {
@@ -826,6 +827,7 @@ std::expected<L1L2SetupResult, std::string> setup_l1(
         // 转移camera所有权、last_seq原子计数器到lambda
         [camera = std::move(camera), last_seq]
         (talos::spmc_mut<ImageFrame, ImageChannelTopic> cam_out) {
+            // 读取相机图像帧
             using namespace std::chrono_literals;
             // 阻塞读取图像帧，最长阻塞1s超时
             const auto frame = camera->recv(1s);

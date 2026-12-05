@@ -376,6 +376,7 @@ class System : public SystemBase {
         // 编译期分支：如果下标I还没超出tuple长度，才走逻辑
         if constexpr (I < std::tuple_size_v<args_tuple>) {
             // 拿到tuple第I个位置的类型（编译期）
+            // std::tuple_element_t<I, args_tuple>：获取tuple第I个位置的类型
             using ArgType = std::tuple_element_t<I, args_tuple>;
 
             // 编译期判断：这个类型是不是Writer写组件
