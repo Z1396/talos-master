@@ -61,6 +61,8 @@ Resource ──read──▶ System ──write──▶ Resource
 > ✅：已验证
 > 🧪：实验性支持
 
+> 大华 IMVApi 驱动目前依赖 x86_64 Linux SDK；其他平台（Jetson/AX650/macOS 等）会自动编译 stub，不影响海康/IPC 路径。
+
 ## 依赖
 
 | 依赖                                                | 版本       | 用途         |
@@ -73,11 +75,14 @@ Resource ──read──▶ System ──write──▶ Resource
 | [FFmpeg](https://ffmpeg.org)                      | 8.x      | 图传编码与解码    |
 | [ONNXRuntime](https://onnxruntime.ai)              | >= 1.26 | 推理后端       |
 | [TensorRT](https://developer.nvidia.com/tensorrt) | optional | 推理后端       |
+| 海康 MVS SDK                                          | optional | 海康相机直连（`3dparty/hik_sdk`） |
+| 大华/华睿 IMVApi SDK                                 | optional | 大华相机直连（`3dparty/dahua_sdk`，x86_64 Linux） |
 
 ## 快速开始
 
 ```bash
 bash build.sh
+./build/bin/talos
 ```
 
 程序从入口配置加载运行时、视觉算法和机器人硬件配置。
@@ -95,6 +100,15 @@ config/robot/<name>.toml    # 机器人硬件配置
 
 配置按覆盖语义合并。
 更具体的配置覆盖基础配置。
+
+### 相机选择
+
+Talos 支持海康（Hikrobot）和大华/华睿（IMVApi）两种直连相机，通过机器人 TOML 的 `camera_type` 切换，不需要改代码：
+
+- 大华实际分辨率由驱动读取并覆盖 `CameraConfig.width/height`；如果与 `[camera]` 的标定分辨率不同，需要重新标定。
+- `strict_calibration = true` 时，没有大华标定或标定分辨率与实际不符会直接拒绝启动，避免带错误内参上场。
+- `device_name` 可填相机名、序列号、设备键或型号；多相机时建议填写。
+- 切回海康时把 `camera_type` 改为 `"hikrobot"`，使用 `[camera]` + `[camera.profile]` 的标定和参数。
 
 ## 可视化
 
@@ -129,6 +143,15 @@ Talos 的开发受到以下项目启发：
 ## 本仓库新增功能
 
 以下内容由 [@Z1396](https://github.com/Z1396) 在原项目基础上新增或改进，原作者与上游项目的贡献保持不变。
+
+### 相机与硬件接入
+
+* 新增大华/华睿 IMVApi 相机直连驱动（`crates/hardware/dahua_camera_driver`），通过 `[camera] camera_type` 与海康相机切换，无需改代码。
+* 大华驱动使用纯 C `IMVApi` 接口，兼容 C++23；通过 `dlopen(RTLD_LOCAL)` 隔离 SDK 自带的 libjpeg/zlib 符号，避免抢占 OpenCV/Foxglove 的 JPEG 编码。
+* 支持最新帧取流策略、2 帧缓冲、启动/重连清理缓存、坏帧状态检查和相机 `blockId` 丢帧检测。
+* 按 `IMV_*` 错误码区分超时与断线；USB 拔出后关闭旧句柄并重连，错误日志限流，避免断线时刷屏。
+* 新增 `[camera.dahua]` 独立标定与 `strict_calibration` 校验，避免 1280x1024 图像误用 1440x1080 内参。
+* 相机枚举在启动时自动重试，降低 USB 刚上电、上一个进程刚退出时的偶发初始化失败。
 
 ### 感知与视觉
 
