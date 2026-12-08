@@ -142,8 +142,7 @@ struct count_locals_before<std::tuple<Args...>, TargetIdx, CurrentIdx> {
     static constexpr bool is_current_local = is_local_type<CurrentArg>::value;
     // 递归累加：当前是local则+1，继续向后遍历
     static constexpr std::size_t value =
-        (is_current_local ? 1 : 0)
-        + count_locals_before<std::tuple<Args...>, TargetIdx, CurrentIdx + 1>::value;
+        (is_current_local ? 1 : 0) + count_locals_before<std::tuple<Args...>, TargetIdx, CurrentIdx + 1>::value;
 };
 
 /**
@@ -237,6 +236,8 @@ auto make_arg(
 
         // 从本地存储元组中取出第 LocalIdx 个存储槽的引用
         // LocalIdx 由 count_locals_before 计算，跳过当前参数之前的所有 local 类型参数
+        // std::get<LocalIdx>(local_storage)：从 local_storage 元组中提取第 LocalIdx 个元素的引用
+        // 用于后续的本地变量读写操作
         auto& storage = std::get<LocalIdx>(local_storage);
 
         // 构造 local<Inner> 包装对象，仅传入存储槽的指针（零拷贝）
@@ -410,11 +411,14 @@ public:
      * 3. 为写组件绑定输出标记
      */
     void bind(World& world) noexcept override {
+        // 首次调用时，才绑定资源
         if (cached_args_) {
             return; // 已绑定，直接跳过
         }
         // 按顺序构造所有参数，存入可选容器缓存
         cached_args_ = detail::make_args_sequenced<args_tuple>(
+            // std::make_index_sequence<traits::arity>：生成一个从0到traits::arity-1的整数序列，对应参数个数
+            // world, local_storage_：绑定 world 环境和本地变量存储
             world, local_storage_, std::make_index_sequence<traits::arity>{});
         // 绑定写标记指针
         bind_written_flags();

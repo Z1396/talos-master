@@ -274,7 +274,9 @@ auto Scheduler::build() -> BuildResult {
             }
         }
     };
+    // 绑定所有定时周期系统通道
     bind_all_systems(fixed_rate_systems_);
+    // 绑定所有线程池/可视化计算系统通道
     bind_all_systems(compute_systems_);
     // 关闭通道绑定模式，允许资源修改
     world_.close_channel_binding();
@@ -600,6 +602,7 @@ std::string Scheduler::last_system_error() const {
     return last_system_error_;
 }
 
+/// 执行指定系统，捕获异常并记录错误信息
 bool Scheduler::execute_system(SystemBase& system, bool& written) {
     try {
         written = system.run(world_);
@@ -1010,6 +1013,8 @@ void Scheduler::run_fixed_rate_thread(FixedRateContext ctx) {
         primitive::LatencyProbe probe;
         // 执行业务系统逻辑，获取是否产出输出
         bool written = false;
+        // 执行系统业务逻辑，获取是否产出输出
+        // 如果系统执行异常，记录错误信息并返回
         if (!ctx.scheduler->execute_system(*ctx.system, written)) {
             return;
         }
@@ -1388,6 +1393,9 @@ auto Scheduler::build_topology_snapshot() const -> std::expected<TopologySnapsho
                 // 构造通道唯一主键：通道类型 + topic名，同一个topic才能匹配(必须要相同数据类型与相同topic才能匹配这两个数据当成key)
                 ChannelKey key{ch.type, ch.topic};
                 // 找到/自动创建该通道的使用记录（map[]不存在则默认构造）
+                /*`std::map::operator[]` 的行为是：
+                - key 不存在 → 默认构造一个空`ChannelUsage` 插进去；
+                - key 存在 → 返回已有的*/
                 auto& usage              = channels[key];
                 // 判断这条通道之前有没有注册过读写端点
                 const bool has_endpoints = !usage.writers.empty() || !usage.readers.empty();
@@ -1395,8 +1403,9 @@ auto Scheduler::build_topology_snapshot() const -> std::expected<TopologySnapsho
                 // 如果通道已经存在，校验：不能同topic混用SPSC/SPMC
                 if (has_endpoints) {
                     // expect_spsc是当前系统预期的类型；usage.kind是之前登记的类型
-                    const auto is_expected_kind =
-                        expect_spsc ? is_spsc(usage.kind) : !is_spsc(usage.kind);
+                    const auto is_expected_kind = expect_spsc ? is_spsc(usage.kind) : !is_spsc(usage.kind);
+                    // 校验当前通道类型是否与之前登记的类型一致
+                    // 如果不是SPSC，且之前登记的是SPSC；如果是SPSC，且之前登记的是SPMC，都报错
                     if (!is_expected_kind) {
                         // 类型冲突，返回错误
                         return std::unexpected(
@@ -1464,6 +1473,7 @@ auto Scheduler::build_topology_snapshot() const -> std::expected<TopologySnapsho
         // 预分配内存，减少扩容开销
         names.reserve(endpoints.size());
         for (const auto endpoint : endpoints) {
+            // .push_back() 是 vector 的成员函数，用于在 vector 的末尾添加一个元素
             names.push_back(endpoint_name(endpoint));
         }
         return names;
@@ -1534,14 +1544,17 @@ auto Scheduler::build_topology_snapshot() const -> std::expected<TopologySnapsho
 
         // 遍历这条通道所有读者
         for (const auto reader : usage.readers) {
-            // 只关心【计算系统读者】，排除定时系统；禁止自依赖
+            // 只关心【计算系统读者】，排除定时系统；禁止自依赖比如一个系统里读写自己，没有依赖
             if (!reader.is_fixed_rate && writer.index != reader.index) {
                 // 把reader.index对应的bit置1
                 const std::uint64_t bit = 1UL << reader.index;
                 // 防重复建边：避免in_degree多次累加同一个依赖
                 // 如果writer.index对应的bit为0，说明是第一次建边，需要累加依赖
                 if ((adj_mask[writer.index] & bit) == 0) {
+                    // 将该下标的bit置1，表示writer.index可以唤醒reader.index
                     adj_mask[writer.index] |= bit;
+                    // 系统reader.index的入度+1，因为writer.index可以唤醒reader.index
+                    // 例如：writer.index是系统A，reader.index是系统B，A->B，B的入度+1
                     ++in_degree[reader.index];
                 }
             }

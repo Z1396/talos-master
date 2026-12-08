@@ -11,7 +11,7 @@ height = 1080 # 图像高度
 
 # 相机驱动类型："hikrobot"（海康）| "dahua"（大华/华睿 IMVApi）
 # 只改这一行即可切换驱动；大华实际分辨率会被驱动读取并覆盖到 CameraConfig
-camera_type = "dahua"
+camera_type = "hikrobot"
 
 # [calibration_info]
 # rms_error = 0.349039   # 内参标定均方根误差（2026-11-13，31组样本）

@@ -176,7 +176,10 @@ struct PubSlot {
      */
     void bind_ready_target(
         std::atomic<std::uint64_t>* ready_mask, const std::size_t system_index) noexcept {
+        // 绑定就绪掩码，计算当前系统bit位
+        // 用于后续的就绪掩码更新
         ready_systems = ready_mask;
+        // 计算当前系统在位掩码bit位将为1，其他为0
         ready_bit     = 1ULL << system_index;
     }
 
@@ -404,6 +407,7 @@ public:
     void bind_external_ready_slot(
         std::atomic<std::uint64_t>* ready_systems,
         const std::size_t system_index) noexcept override {
+        // 绑定就绪掩码，publish时置位bit唤醒调度器执行run()
         slot_->bind_ready_target(ready_systems, system_index);
     }
 

@@ -35,6 +35,8 @@
 
 // 引入C标准库，用于std::abs等
 #include <cstdlib>
+// 固定宽度整数类型，用于时间戳有符号相减
+#include <cstdint>
 // 引入SE(3)李群头文件
 #include <groups/SEn3.hpp>
 
@@ -357,11 +359,17 @@ Eigen::Vector3d Aimer::predict_position(
             const double b     = target.b;
             const double t0    = target.t;
 
-            // 计算大能量机关的角度增量
-            delta_theta =
-                dir
-                * ((a / omega) * (std::cos(omega * t0) - std::cos(omega * (t0 + predict_time)))
-                   + b * predict_time);
+            if (std::abs(omega) > 1e-6) {
+                // 计算大能量机关的角度增量
+                delta_theta =
+                    dir
+                    * ((a / omega)
+                           * (std::cos(omega * t0) - std::cos(omega * (t0 + predict_time)))
+                       + b * predict_time);
+            } else {
+                // ω→0 时 (a/ω)·(cos(ωt0)-cos(ω(t0+dt))) 的极限为 0，只剩线性项 b·dt
+                delta_theta = dir * b * predict_time;
+            }
         } else {
             // 小能量机关固定转速
             delta_theta = dir * kFixedRuneSpeed * predict_time;
@@ -695,8 +703,14 @@ std::expected<TargetPrediction, std::string> Aimer::aim_generic_rune(
     // 获取枪口位置（世界坐标）
     const Eigen::Vector3d origin_odom = muzzle.translation();
 
-    // 计算图像延迟（当前时间 - 目标时间戳）
-    double image_delay       = static_cast<double>(current_ns - target.timestamp_ns) * 1e-9;
+    // 计算图像延迟（当前时间 - 目标时间戳）。
+    // 先转有符号再相减：时间戳倒序/回放时避免无符号下溢成巨大正数。
+    const double image_delay = std::max(
+        0.0,
+        static_cast<double>(
+            static_cast<std::int64_t>(current_ns)
+            - static_cast<std::int64_t>(target.timestamp_ns))
+            * 1e-9);
     // 总延迟 = 图像延迟 + 配置延迟
     const double total_delay = image_delay + config_.delay; // 单位：秒
 
@@ -755,10 +769,16 @@ std::expected<TargetPrediction, std::string> Aimer::aim_generic_rune(
                 const double w  = target.omega;
                 const double b  = target.b;
                 const double t0 = target.t;
-                // 计算大能量机关角度增量
-                delta_theta     = dir
-                            * ((a / w) * (std::cos(w * t0) - std::cos(w * (t0 + total_time)))
-                               + b * total_time);
+                if (std::abs(w) > 1e-6) {
+                    // 计算大能量机关角度增量
+                    delta_theta = dir
+                                * ((a / w)
+                                       * (std::cos(w * t0) - std::cos(w * (t0 + total_time)))
+                                   + b * total_time);
+                } else {
+                    // ω→0 时只剩线性项 b·dt，避免除零
+                    delta_theta = dir * b * total_time;
+                }
             } else {
                 // 小能量机关固定转速
                 delta_theta = dir * kFixedRuneSpeed * total_time;

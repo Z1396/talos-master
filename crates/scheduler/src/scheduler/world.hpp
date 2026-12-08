@@ -526,6 +526,7 @@ public:
 
         // 根据通道类型选择对应哈希表
         auto& storage_map   = select_storage_map<Storage>();
+        // 尝试插入通道存储，返回迭代器和是否成功插入的标志
         auto [it, inserted] = storage_map.try_emplace(key);
 
         // 通道首次访问：自动创建实例
