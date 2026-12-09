@@ -6,13 +6,17 @@
 #include "usb.hpp"
 
 // C++标准库
+#include <algorithm>           // std::max
 #include <array>               // 固定大小接收缓冲区
 #include <atomic>              // 无锁状态机原子变量
 #include <chrono>              // 延时处理热插拔重连
+#include <cmath>               // std::abs/std::remainder
 #include <condition_variable>  // 异步传输同步等待
 #include <cstddef>
+#include <cstring>             // memcpy/memmove 流式组帧
 #include <expected>            // 现代C++错误处理，替代异常
 #include <mutex>               // 多线程互斥锁
+#include <span>                // 原始字节视图
 #include <string>
 #include <thread>              // 线程休眠
 
@@ -66,76 +70,324 @@ private:
 
 /**
  * @brief STM32云台数据包解析器
- * 静态全局指针绑定外部IMU、能力数据存储，USB回调收到数据后自动解析填充
- * 满足通用Parser约束，可被Stm32Impl模板复用
+ * 静态全局指针绑定外部IMU、能力数据存储，USB/串口回调收到数据后自动解析填充
+ *
+ * 注意：USB Bulk 一次传输可能包含「多帧」或「半帧」（CDC 缓冲按 64 字节打包），
+ * 因此这里必须做流式组帧：缓存字节 → 找 SoF(0x5A) → 用 header.len 取整帧 →
+ * 校验 EoF(0xA5) → 分发。不能再假设「一次回调 = 一帧」。
  */
 class Stm32Parser {
 public:
     // 静态全局指针：外部全局数据存储，生命周期由上层调度管理
-    // static inline：内部链接，每个 TU 单独一份副本，static 局部变量每个 TU 独立初始化
     static inline ReceiveImuData* latest_imu{nullptr};
     static inline ReceiveCapabilitiesData* latest_capabilities{nullptr};
+
+    /**
+     * @brief 设置下位机 IMU 角度单位
+     * @param enabled true=固件上报角度制(deg/deg·s⁻¹)，false=弧度制(rad/rad·s⁻¹)
+     * 解析阶段统一换算为弧度，供 TF/算法直接使用。
+     */
+    static void set_imu_in_degrees(const bool enabled) noexcept { imu_in_degrees_ = enabled; }
 
     // 禁用拷贝
     Stm32Parser(const Stm32Parser&)            = delete;
     Stm32Parser& operator=(const Stm32Parser&) = delete;
 
     /**
-     * @brief 原始USB字节流解析入口
-     * @param data USB原始接收字节span
-     * 逻辑：校验帧头SoF → 根据帧ID分别解析IMU/设备能力包
+     * @brief 原始字节流解析入口（USB/串口共用）
+     * @param data 本次收到的原始字节
      */
     static void parse(const std::span<const std::byte> data) noexcept {
-        // 数据长度小于帧头大小，非法短包直接丢弃
-        // .size_bytes()：返回字节数，与 .size() 相比更符合USB数据包长度单位
-        if (const auto size = data.size_bytes(); size < sizeof(HeaderFrame)) [[unlikely]] {
-            SPDLOG_WARN("frame too small: expected {}, got {}", sizeof(HeaderFrame), size);
-            return;
-        }
-        // 强转协议帧头部
-        // reinterpret_cast：最野、最不做检查的 C++ 强制类型转换：二进制比特原样重解释，不做任何转换、不生成代码、不调整值。只改编译器看待这块内存的类型视图，二进制 bit 完全不动。
-        // 含义：拿到 `data.data()` 返回的原始指针，不改动任何比特，只是告诉编译器：这块内存按 `const HeaderFrame*` 的类型去解释。
-        const auto header_frame = reinterpret_cast<const HeaderFrame*>(data.data());
-        // 校验帧起始标志SoF
-        if (header_frame->sof != HeaderFrame::SoF()) [[unlikely]] {
-            SPDLOG_WARN(
-                "frame header invalid: expected {:#x}, got {:#x}", HeaderFrame::SoF(),
-                header_frame->sof);
+        if (data.empty()) [[unlikely]] {
             return;
         }
 
-        // 帧ID 0x01：完整IMU数据包
-        if (header_frame->id == 0x01) {
-            // 外部IMU缓存有效且包长度足够
-            if (latest_imu && data.size_bytes() >= sizeof(ReceiveImuData)) {
-                const auto* received = reinterpret_cast<const ReceiveImuData*>(data.data());
-                *latest_imu          = *received;
+        // ---------- 1. 追加到流缓冲（容量 512，足够容纳多帧 + 半帧） ----------
+        constexpr size_t kCapacity = 512;
+        const size_t incoming      = data.size_bytes();
+        if (incoming >= kCapacity) {
+            // 单次超过缓冲：只保留最后 kCapacity 字节
+            std::memmove(rx_stream_.data(), data.data() + (incoming - kCapacity), kCapacity);
+            rx_size_ = kCapacity;
+            ++stats_.overflow;
+        } else {
+            if (rx_size_ + incoming > kCapacity) {
+                // 丢弃最旧字节，保证最新数据能进缓冲
+                const size_t drop = rx_size_ + incoming - kCapacity;
+                std::memmove(rx_stream_.data(), rx_stream_.data() + drop, rx_size_ - drop);
+                rx_size_ -= drop;
+                ++stats_.overflow;
+            }
+            std::memcpy(rx_stream_.data() + rx_size_, data.data(), incoming);
+            rx_size_ += incoming;
+        }
+
+        // ---------- 2. 循环提取完整帧 ----------
+        auto* bytes   = reinterpret_cast<uint8_t*>(rx_stream_.data());
+        size_t offset = 0;
+        while (true) {
+            // 找帧起始 SoF，丢弃前面乱码
+            size_t sof = offset;
+            while (sof < rx_size_ && bytes[sof] != HeaderFrame::SoF()) {
+                ++sof;
+            }
+            if (sof >= rx_size_) {
+                offset = rx_size_;
+                break;
+            }
+            if (sof > offset) {
+                stats_.bad_sof += sof - offset;
+            }
+
+            // 头部不足，等待后续字节
+            if (rx_size_ - sof < sizeof(HeaderFrame)) {
+                offset = sof;
+                break;
+            }
+            const auto* header = reinterpret_cast<const HeaderFrame*>(bytes + sof);
+
+            // header.len 是「载荷长度」（不含帧头/时间戳/EoF），与串口解析保持一致
+            constexpr size_t kMaxPayload = 128;
+            if (header->len > kMaxPayload) {
+                ++stats_.bad_len;
+                offset = sof + 1; // 丢弃这个假帧头，继续找下一个 SoF
+                continue;
+            }
+            const size_t frame_size =
+                sizeof(HeaderFrame) + sizeof(uint32_t) + header->len + 1;
+
+            // 整帧不足，等待更多字节（保留半帧）
+            if (rx_size_ - sof < frame_size) {
+                offset = sof;
+                break;
+            }
+            // 校验帧尾
+            if (bytes[sof + frame_size - 1] != HeaderFrame::EoF()) {
+                ++stats_.bad_eof;
+                offset = sof + 1; // 假帧，继续向后找 SoF
+                continue;
+            }
+
+            // 分发完整帧
+            dispatch(std::span<const std::byte>(rx_stream_.data() + sof, frame_size));
+            offset = sof + frame_size;
+        }
+
+        // ---------- 3. 压缩缓冲，保留未成帧的尾部 ----------
+        if (offset > 0) {
+            if (offset >= rx_size_) {
+                rx_size_ = 0;
+            } else {
+                std::memmove(rx_stream_.data(), rx_stream_.data() + offset, rx_size_ - offset);
+                rx_size_ -= offset;
             }
         }
-        // 帧ID 0x03：设备能力 + 简易IMU数据包
-        else if (header_frame->id == 0x03) {
-            // 解析设备能力信息
-            if (latest_capabilities && data.size_bytes() == sizeof(ReceiveCapabilitiesData)) {
+
+        log_stats_periodically();
+    }
+
+private:
+    // 流缓冲与统计
+    static inline std::array<std::byte, 512> rx_stream_{};
+    static inline size_t rx_size_ = 0;
+
+    struct Stats {
+        uint64_t full;     // 完整 IMU 帧 (0x01)
+        uint64_t simple;   // 简易 IMU 帧 (0x03, 21B)
+        uint64_t caps;     // 能力帧 (0x03, 11B)
+        uint64_t bad_sof;  // 被丢弃的乱码字节数
+        uint64_t bad_len;  // 长度非法帧数
+        uint64_t bad_eof;  // 帧尾校验失败帧数
+        uint64_t overflow; // 缓冲溢出次数
+        uint64_t spike;    // 被尖峰过滤掉的姿态帧数
+    };
+    static inline Stats stats_{};
+    static inline std::chrono::steady_clock::time_point last_log_{};
+
+    // 尖峰过滤参考姿态（固件在 1kHz 的 0x01 流中每 5ms 混入一帧零姿态，需屏蔽）
+    static constexpr size_t kStartupSamples = 32;
+    static inline std::array<float, kStartupSamples> startup_yaw_{};
+    static inline std::array<float, kStartupSamples> startup_pitch_{};
+    static inline size_t startup_n_      = 0;
+    static inline bool has_ref_attitude_ = false;
+    static inline float ref_yaw_         = 0.0f;
+    static inline float ref_pitch_       = 0.0f;
+
+    // 下位机 IMU 角度单位开关（true=角度制，解析后统一换算成弧度）
+    static inline bool imu_in_degrees_ = true;
+    static constexpr float kDegToRad   = 0.017453292519943295769f;
+
+    // 角度制 → 弧度制：角度与角速度一起换算
+    static void to_radians(ReceiveImuData& frame) noexcept {
+        frame.data.yaw       *= kDegToRad;
+        frame.data.pitch     *= kDegToRad;
+        frame.data.roll      *= kDegToRad;
+        frame.data.yaw_vel   *= kDegToRad;
+        frame.data.pitch_vel *= kDegToRad;
+        frame.data.roll_vel  *= kDegToRad;
+    }
+    static void to_radians(ReceiveSimpleImuData& frame) noexcept {
+        frame.data.yaw   *= kDegToRad;
+        frame.data.pitch *= kDegToRad;
+        frame.data.roll  *= kDegToRad;
+    }
+
+    /**
+     * @brief 应用一帧完整 IMU，带物理合理性检查
+     *
+     * 固件当前会把 1kHz 云台 IMU 与 200Hz 的零姿态帧混在同一 ID(0x01) 里。
+     * 启动阶段先取 32 帧的中位数作为参考姿态（多数为真实姿态，避免锁到少数混入帧），
+     * 之后 1kHz 下相邻帧的正常角度变化远小于 0.05rad，跳变超过
+     * 「0.05rad + 角速度余量」即判定为混入帧并丢弃，保持上一帧姿态。
+     */
+    static void apply_full_imu(const ReceiveImuData& received) noexcept {
+        const float yaw   = received.data.yaw;
+        const float pitch = received.data.pitch;
+
+        // 启动阶段：收集样本并取中位数建立参考
+        if (!has_ref_attitude_) {
+            if (startup_n_ < kStartupSamples) {
+                startup_yaw_[startup_n_]   = yaw;
+                startup_pitch_[startup_n_] = pitch;
+                ++startup_n_;
+                *latest_imu = received;
+                if (startup_n_ == kStartupSamples) {
+                    auto ys = startup_yaw_;
+                    auto ps = startup_pitch_;
+                    const size_t mid = kStartupSamples / 2;
+                    std::nth_element(ys.begin(), ys.begin() + mid, ys.end());
+                    std::nth_element(ps.begin(), ps.begin() + mid, ps.end());
+                    ref_yaw_          = ys[mid];
+                    ref_pitch_        = ps[mid];
+                    has_ref_attitude_ = true;
+                }
+                return;
+            }
+        }
+
+        // yaw 按 ±π 回绕后再比较，避免正常的 2π 越界被误判
+        const float dyaw   = std::remainder(yaw - ref_yaw_, 6.28318530718f);
+        const float dpitch = pitch - ref_pitch_;
+        const float max_vel = std::max(
+            {std::abs(received.data.yaw_vel), std::abs(received.data.pitch_vel), 0.0f});
+        // 允许的跳变：0.05 rad 基础（≈2.9°）+ 角速度余量
+        const float limit = 0.05f + 0.1f * max_vel;
+        if (std::abs(dyaw) > limit || std::abs(dpitch) > limit) {
+            ++stats_.spike;
+            return; // 丢弃尖峰帧，保留上一帧姿态
+        }
+
+        *latest_imu = received;
+        ref_yaw_    = yaw;
+        ref_pitch_  = pitch;
+    }
+
+    /**
+     * @brief 分发一帧完整数据（已通过 SoF/长度/EoF 校验）
+     */
+    static void dispatch(const std::span<const std::byte> frame) noexcept {
+        const auto* header = reinterpret_cast<const HeaderFrame*>(frame.data());
+        if (header->sof != HeaderFrame::SoF()) {
+            return;
+        }
+
+        if (header->id == 0x01) {
+            // 完整 IMU：时间戳 + 颜色 + 弹速 + 三轴角度 + 三轴角速度
+            if (frame.size_bytes() < sizeof(ReceiveImuData)) {
+                ++stats_.bad_len;
+                return;
+            }
+            const auto* received = reinterpret_cast<const ReceiveImuData*>(frame.data());
+            if (received->eof != HeaderFrame::EoF()) {
+                ++stats_.bad_eof;
+                return;
+            }
+            if (latest_imu) {
+                // 固件按角度制上报时，先统一换算成弧度
+                ReceiveImuData converted = *received;
+                if (imu_in_degrees_) {
+                    to_radians(converted);
+                }
+                apply_full_imu(converted);
+            }
+            ++stats_.full;
+        } else if (header->id == 0x03) {
+            // 0x03 同时用于能力帧(11B)与简易 IMU(21B)，按整帧长度区分
+            if (frame.size_bytes() == sizeof(ReceiveCapabilitiesData)) {
                 const auto* received =
-                    reinterpret_cast<const ReceiveCapabilitiesData*>(data.data());
-                *latest_capabilities = *received;
-            }
-            // 解析简易IMU数据，填充完整IMU结构体缺失字段（速度置0）
-            if (latest_imu && data.size_bytes() >= sizeof(ReceiveSimpleImuData)) {
-                const auto* received   = reinterpret_cast<const ReceiveSimpleImuData*>(data.data());
-                latest_imu->header     = received->header;          // 填充帧头
-                latest_imu->time_stamp = received->time_stamp; // 填充时间戳
-                latest_imu->data.self_color   = received->data.self_color;   // 填充自颜色
-                latest_imu->data.bullet_speed = 0.0f; // 简易包无弹速
-                latest_imu->data.yaw          = received->data.yaw;
-                latest_imu->data.pitch        = received->data.pitch;
-                latest_imu->data.roll         = received->data.roll;
-                latest_imu->data.yaw_vel      = 0.0f; // 简易包无角速度
-                latest_imu->data.pitch_vel    = 0.0f;// 简易包无角速度
-                latest_imu->data.roll_vel     = 0.0f;// 简易包无角速度
-                latest_imu->eof               = received->eof;
+                    reinterpret_cast<const ReceiveCapabilitiesData*>(frame.data());
+                if (received->eof != HeaderFrame::EoF()) {
+                    ++stats_.bad_eof;
+                    return;
+                }
+                if (latest_capabilities) {
+                    *latest_capabilities = *received;
+                }
+                ++stats_.caps;
+            } else if (frame.size_bytes() == sizeof(ReceiveSimpleImuData)) {
+                const auto* received =
+                    reinterpret_cast<const ReceiveSimpleImuData*>(frame.data());
+                if (received->eof != HeaderFrame::EoF()) {
+                    ++stats_.bad_eof;
+                    return;
+                }
+                if (latest_imu) {
+                    // 固件按角度制上报时，先统一换算成弧度
+                    ReceiveSimpleImuData converted = *received;
+                    if (imu_in_degrees_) {
+                        to_radians(converted);
+                    }
+                    // 协议约定：简易包中不存在的字段按 0 处理
+                    latest_imu->header              = converted.header;
+                    latest_imu->time_stamp          = converted.time_stamp;
+                    latest_imu->data.self_color     = converted.data.self_color;
+                    latest_imu->data.bullet_speed   = 0.0f; // 简易包无弹速
+                    latest_imu->data.yaw            = converted.data.yaw;
+                    latest_imu->data.pitch          = converted.data.pitch;
+                    latest_imu->data.roll           = converted.data.roll;
+                    latest_imu->data.yaw_vel        = 0.0f; // 简易包无角速度
+                    latest_imu->data.pitch_vel      = 0.0f;
+                    latest_imu->data.roll_vel       = 0.0f;
+                    latest_imu->eof                 = converted.eof;
+                }
+                ++stats_.simple;
+            } else {
+                ++stats_.bad_len;
             }
         }
+    }
+
+    /**
+     * @brief 每 5 秒打印一次窗口统计，用于判断丢包/格式错误/单位问题
+     */
+    static void log_stats_periodically() noexcept {
+        const auto now = std::chrono::steady_clock::now();
+        if (last_log_.time_since_epoch().count() == 0) {
+            last_log_ = now;
+            return;
+        }
+        if (now - last_log_ < std::chrono::seconds(5)) {
+            return;
+        }
+        last_log_ = now;
+
+        // 最近一帧的角度（原样打印，用于判断固件单位是 rad 还是 deg）
+        const double yaw   = latest_imu ? static_cast<double>(latest_imu->data.yaw) : 0.0;
+        const double pitch = latest_imu ? static_cast<double>(latest_imu->data.pitch) : 0.0;
+        SPDLOG_INFO(
+            "[mcu] 5s: full={} simple={} caps={} bad_sof_bytes={} bad_len={} bad_eof={} "
+            "overflow={} spike={} pending={} last_yaw={:.3f} last_pitch={:.3f}",
+            stats_.full, stats_.simple, stats_.caps, stats_.bad_sof, stats_.bad_len,
+            stats_.bad_eof, stats_.overflow, stats_.spike, rx_size_, yaw, pitch);
+        // 打印后清零，下一窗口重新计数
+        stats_.full     = 0;
+        stats_.simple   = 0;
+        stats_.caps     = 0;
+        stats_.bad_sof  = 0;
+        stats_.bad_len  = 0;
+        stats_.bad_eof  = 0;
+        stats_.overflow = 0;
+        stats_.spike    = 0;
     }
 };
 // 编译期校验：满足Parser概念约束，可作为模板参数传入Stm32Impl

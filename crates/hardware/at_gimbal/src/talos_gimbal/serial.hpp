@@ -334,7 +334,13 @@ private:
             return true;
         }
 
-        // 计算整帧总字节长度
+        // 计算整帧总字节长度（header.len 为载荷长度）
+        // 长度上限保护：len 字段损坏时不能无限等待/扩张缓存
+        constexpr size_t kMaxPayload = 128;
+        if (header->len > kMaxPayload) {
+            rx_buf_.erase(rx_buf_.begin());
+            return true;
+        }
         const size_t frame_size = sizeof(HeaderFrame) + sizeof(uint32_t) + header->len + 1;
 
         // 缓存数据不足完整一帧，等待下次读取

@@ -1,16 +1,16 @@
 # Camera Extrinsic Calibration Result (Hand-Eye)
-# RMS Error: 2.504173 m
+# RMS Error: 0.036336 m
 # Samples: 30
 
-# Date: 2026-11-13 19:28:39
+# Date: 2026-12-09 15:39:30
 [transform]
 # camera_link → gimbal_link (相机在云台坐标系下的位姿)
 # Translation: [x, y, z] in meters
 # Rotation: [roll, pitch, yaw] in radians
-translation = [0.161511, -0.000936, 0.148544]
-rotation = [-0.005987, 0.001655, 0.000858]
+translation = [0.412702, -0.032150, -0.097384]
+rotation = [-0.106956, 0.036705, -0.012144]
 
 [calibration_info]
-rms_error = 2.504173
+rms_error = 0.036336
 num_samples = 30
 method = "Daniilidis"

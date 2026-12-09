@@ -161,6 +161,10 @@ struct McuConfig {
     bool mcu_authoritative_self_color{false};  // true：由下位机判定己方颜色
     bool mcu_authoritative_bullet_speed{false};// true：由下位机决定实际弹丸速度
 
+    // 下位机上报的 IMU 角度单位：true=角度制(deg/deg·s⁻¹)，false=弧度制(rad/rad·s⁻¹)
+    // 当前固件按角度发送，解析后统一换算成弧度供 TF/算法使用
+    bool imu_in_degrees{true};
+
     double bullet_speed_default{22.0};        // 默认弹速
     double bullet_speed_min{25.0};            // 弹速上限
     double bullet_speed_max{15.0};            // 弹速下限

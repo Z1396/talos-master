@@ -4,8 +4,8 @@
 # OnnxRuntime：通用CPU/GPU ONNX推理，跨平台通用
 # TensorRT：NVIDIA GPU加速推理（Jetson Orin/Xavier/台式RTX）
 # Axera：爱芯AX650嵌入式NPU专用模型推理
-backend_type = "OnnxRuntime"  # Options: "Traditional", "OnnxRuntime", "TensorRT", "Axera"
-detect_color = "Blue"          # 敌方装甲颜色：Red / Blue，二值化阈值自动匹配红蓝通道
+backend_type = "Traditional"  # Options: "Traditional", "OnnxRuntime", "TensorRT", "Axera"
+detect_color = "Red"          # 敌方装甲颜色：Red / Blue，二值化阈值自动匹配红蓝通道
 capabilities = ["Armor"]       # 当前启用识别任务：Armor装甲板、Rune大符、Ldm小符、Quanta  (Foxglove高速视频流可视化推流)
 
 # ====================== [quanta_filter] 图像预处理流水线 ======================
@@ -121,7 +121,7 @@ classifier_use_softmax = true                       # 输出前启用softmax归�
 # ====================== [onnx_runtime] ONNX通用CPU/GPU推理配置 ======================
 # backend_type = "OnnxRuntime" 生效，通用跨平台AI装甲检测
 [onnx_runtime]  # ◈ 表06·AI推理后端·ONNX Runtime（CPU/GPU通用）
-model_path = "models/best_fp16.onnx"   # 装甲检测ONNX模型文件
+model_path = "models/shenzhen-0526.onnx"   # 装甲检测ONNX模型文件
 cache_dir = "/tmp/ort_cache"           # 算子优化缓存目录，加速首次加载
 confidence_threshold = 0.25            # 检测框置信度过滤阈值
 nms_threshold = 0.30                   # NMS非极大抑制IOU阈值，去重叠框

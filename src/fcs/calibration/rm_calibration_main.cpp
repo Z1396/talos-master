@@ -276,7 +276,9 @@ int main(int argc, char* argv[]) {
     fcs::hardware::HardwareBackendConfig backend_cfg =
         use_daedalus ? fcs::hardware::HardwareBackendConfig{fcs::hardware::DaedalusConfig{}}
                      : fcs::hardware::HardwareBackendConfig{fcs::hardware::DirectConfig{
-                           .camera_only = true,
+                           // 手眼/全量标定需要 MCU 上报 gimbal yaw/pitch 来构建 TF；
+                           // 内参标定不需要 MCU。武器下发已由 enable_weapon_output=false 关闭。
+                           .camera_only = (config->mode == CalibrationMode::Intrinsic),
                            .transport   = fcs::hardware::Transport::Direct,
                            .hardware    = hardware_config}};
 
