@@ -69,6 +69,7 @@ struct ArmorOrtConfig {
     double nms_threshold{};         // 非极大值抑制(NMS)重叠阈值
     int top_k{};                    // 单帧最多保留目标数量
     std::string openvino_device{};  // OpenVINO设备：GPU/CPU/AUTO；空则默认GPU
+    bool swap_rb{false};            // 预处理是否做 BGR→RGB（Ultralytics 导出模型通常要 RGB）
 };
 
 // ============================================================================

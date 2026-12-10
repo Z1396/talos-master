@@ -739,8 +739,11 @@ void register_l4_planning_systems(talos::scheduler::Scheduler& app) {
             }
             // 读取MPC输出最新云台指令
             auto cmd = cmd_in.read();
-            // 无效指令：空快照 或者距离小于0，直接丢弃
-            if (!cmd || cmd->distance < 0) {
+            // 只丢弃空快照。distance < 0 是 L5 的“当前无有效目标”标记（HoldCommand 分支），
+            // 这类帧同样要发布：此前在这里直接 return，导致一旦丢失装甲板、L4 切到 Hold，
+            // cmd_gimbal 就彻底断流，Foxglove 的曲线/Plot 跟着停住，
+            // 表现就是“没识别到装甲板就只有一条竖线”。
+            if (!cmd) {
                 return;
             }
             // read_current()：读取通道当前快照，后续做时间戳匹配
@@ -777,7 +780,7 @@ void register_l4_planning_systems(talos::scheduler::Scheduler& app) {
                 const auto [roll, pitch, yaw] = gimbal_tf->euler_rot().rpy();
                 (void)roll; // 云台 roll 不参与调试对比
                 cmd_json["gimbal_yaw"]   = detail::rad_to_deg(yaw);
-                cmd_json["gimbal_pitch"] = detail::rad_to_deg(-pitch);
+                cmd_json["gimbal_pitch"] = detail::rad_to_deg(pitch);
             }
 
             // pre_plan：MPC优化之前，L4给出原始期望瞄准角度（度）
@@ -800,13 +803,16 @@ void register_l4_planning_systems(talos::scheduler::Scheduler& app) {
             cmd_json["v_pitch"]              = detail::rad_to_deg(cmd->pitch_vel);
             cmd_json["a_yaw"]                = detail::rad_to_deg(cmd->yaw_accel);
             cmd_json["a_pitch"]              = detail::rad_to_deg(cmd->pitch_accel);
-            cmd_json["distance"]             = cmd->distance;    // 预测目标距离
+            // 无目标时 L5 用 distance=-1 作标记，这里输出 null，避免 -1 的尖峰把曲线压扁
+            cmd_json["distance"]             = cmd->distance >= 0.0
+                                                   ? nlohmann::json(cmd->distance)
+                                                   : nlohmann::json(nullptr);
             cmd_json["tof"]                  = cmd->tof;         // 子弹飞行时间time‑of‑flight
             cmd_json["fire_advice"]          = cmd->fire;        // 是否建议开火
-            cmd_json["yaw_error"]            = detail::rad_to_deg(cmd->yaw_error);
-            cmd_json["pitch_error"]          = detail::rad_to_deg(cmd->pitch_error);
-            cmd_json["shooting_range_yaw"]   = detail::rad_to_deg(cmd->shooting_range_yaw);
-            cmd_json["shooting_range_pitch"] = detail::rad_to_deg(cmd->shooting_range_pitch);
+            cmd_json["yaw_error"]            = detail::rad_to_deg_or_null(cmd->yaw_error);
+            cmd_json["pitch_error"]          = detail::rad_to_deg_or_null(cmd->pitch_error);
+            cmd_json["shooting_range_yaw"]   = detail::rad_to_deg_or_null(cmd->shooting_range_yaw);
+            cmd_json["shooting_range_pitch"] = detail::rad_to_deg_or_null(cmd->shooting_range_pitch);
             cmd_json["ref_yaw"]              = detail::rad_to_deg(cmd->ref_yaw);
             cmd_json["ref_pitch"]            = detail::rad_to_deg(cmd->ref_pitch);
 

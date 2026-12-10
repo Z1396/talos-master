@@ -28,7 +28,7 @@ aimer.delay = 0.13                  # 13ms 延迟补偿，根据实际情况调�
 # 从 250Hz 掉到 100Hz 以下。联调阶段跳过 MPC，直接用 L4 参考轨迹，先保证指令率稳定。
 # 注意：必须写在根作用域（[traditional] 表之前），否则会被解析成 traditional.mpc_weapon。
 # ============================================================================
-mpc_weapon.enabled = true
+mpc_weapon.enabled = false
 mpc_weapon.enable_debug = false
 
 # L4规划层弹道补偿参数（覆盖基础配置）

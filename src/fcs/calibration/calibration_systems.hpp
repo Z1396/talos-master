@@ -28,6 +28,8 @@
 #include "scheduler/scheduler.hpp"
 
 // 智能指针 std::shared_ptr
+#include <atomic>
+#include <chrono>
 #include <memory>
 // OpenCV 标定核心函数 solvePnP、投影、畸变相关
 #include <opencv2/calib3d.hpp>
@@ -64,12 +66,22 @@ inline void register_calibration_systems(
     std::shared_ptr<IntrinsicResult> intrinsic_result)                    // 已求解完成的相机内参结果（用于手眼PnP）
 {
 
+    // 节流状态：角点检测限制到 10Hz，样本采集限制到 capture_interval_ms
+    // 角点检测单帧约 60ms，若每帧都检测会把主循环拖到 ~16Hz，
+    // 导致取图与 Foxglove 可视化在云台运动时一顿一顿（看起来像抽搐）
+    auto last_detect_ns         = std::make_shared<std::atomic<int64_t>>(0);
+    auto last_intrinsic_ns      = std::make_shared<std::atomic<int64_t>>(0);
+    auto last_handeye_ns        = std::make_shared<std::atomic<int64_t>>(0);
+    const int64_t detect_interval_ns = 100'000'000; // 角点检测 10Hz
+    const int64_t sample_interval_ns =
+        static_cast<int64_t>(config->capture.capture_interval_ms) * 1'000'000;
+
     // ====================== 系统1：标定板角点检测池化计算系统 ======================
     // 类型：pool_compute 线程池异步计算，不阻塞主线程
     // 功能：接收图像帧，检测标定板角点，输出角点检测结果
     app.add_system<talos::pool_compute>(
         "calibration_corner_detector",
-        [board](
+        [board, last_detect_ns, detect_interval_ns](
             // 输入：图像帧多生产者单消费者通道
             talos::spmc<ImageFrame, ImageChannelTopic> img_in,
             // 输出：角点检测结果，可修改通道
@@ -80,6 +92,16 @@ inline void register_calibration_systems(
             if (!img_in.has_new()) {
                 return;
             }
+
+            // 节流：角点检测单帧 ~60ms，限制到 10Hz，避免拖慢主循环
+            const int64_t now_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count();
+            if (now_ns - last_detect_ns->load(std::memory_order_relaxed) < detect_interval_ns) {
+                return;
+            }
+            last_detect_ns->store(now_ns, std::memory_order_relaxed);
 
             // 读取最新图像帧
             auto frame = img_in.read();
@@ -106,7 +128,7 @@ inline void register_calibration_systems(
     // 功能：接收角点结果，校验姿态多样性，满足条件加入内参样本集
     app.add_system<talos::pool_compute>(
         "calibration_intrinsic_collector",
-        [intrinsic_calibrator, config](
+        [intrinsic_calibrator, config, last_intrinsic_ns, sample_interval_ns](
             talos::spmc<CornerDetection, CalibrationCornerChannelTopic> corner_in,
             // 可修改共享资源：标定状态（更新样本计数）
             talos::res_mut<std::shared_ptr<CalibrationStatus>> status) {
@@ -133,9 +155,15 @@ inline void register_calibration_systems(
                 return;
             }
 
-            // 模拟采集间隔冷却3秒（真实业务替换为配置里的interval）
-            using namespace std::chrono_literals;
-            std::this_thread::sleep_for(3000ms);
+            // 采集间隔节流（不阻塞线程池；原先 sleep_for(3s) 会占住线程池线程）
+            const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch())
+                                       .count();
+            if (now_ns - last_intrinsic_ns->load(std::memory_order_relaxed)
+                < sample_interval_ns) {
+                return;
+            }
+            last_intrinsic_ns->store(now_ns, std::memory_order_relaxed);
             // 校验当前帧姿态与已有样本是否足够差异，姿态重复则丢弃
             if (!intrinsic_calibrator->is_diverse_enough(*detection)) {
                 SPDLOG_DEBUG("Sample rejected: not diverse enough");
@@ -159,7 +187,7 @@ inline void register_calibration_systems(
     // 功能：结合TF机器人末端位姿 + 图像角点，求解板到相机位姿，存入手眼样本
     app.add_system<talos::pool_compute>(
         "calibration_handeye_collector",
-        [handeye_calibrator, intrinsic_result, config](
+        [handeye_calibrator, intrinsic_result, config, last_handeye_ns, sample_interval_ns](
             talos::spmc<CornerDetection, CalibrationCornerChannelTopic> corner_in,
             // 只读共享资源：TF坐标变换缓存
             talos::res<fast_tf::CoordinateSystem> tf_buffer,
@@ -178,6 +206,15 @@ inline void register_calibration_systems(
                 return;
             }
 
+            // 采集间隔节流：最多每 capture_interval_ms 采一个样本
+            const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch())
+                                       .count();
+            if (now_ns - last_handeye_ns->load(std::memory_order_relaxed) < sample_interval_ns) {
+                return;
+            }
+            last_handeye_ns->store(now_ns, std::memory_order_relaxed);
+
             auto detection = corner_in.read();
             if (!detection || !detection->success) {
                 return;
@@ -195,7 +232,8 @@ inline void register_calibration_systems(
 
             // 校验机器人姿态多样性，重复姿态不采集
             if (!handeye_calibrator->is_diverse_enough(*tf_result)) {
-                SPDLOG_DEBUG("Handeye sample rejected: not diverse enough");
+                SPDLOG_INFO(
+                    "Handeye sample rejected: 云台位姿未变化（TF 姿态与已有样本差异 < min_angle_diff）");
                 return;
             }
 

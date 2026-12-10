@@ -672,10 +672,6 @@ std::expected<L1L2SetupResult, std::string> setup_l1(
 
                 // 取出MCU子配置
                 auto mcu_config = cfg.hardware.mcu;
-                // 设置下位机 IMU 角度单位（当前固件按角度制上报，解析后换算成弧度）
-                talos_gimbal::Stm32Parser::set_imu_in_degrees(mcu_config->imu_in_degrees);
-                SPDLOG_INFO(
-                    "MCU IMU unit: {}", mcu_config->imu_in_degrees ? "degrees" : "radians");
                 // 判断：不是【仅相机模式】→ 需要初始化MCU云台、IMU、发射输出
                 if (!cfg.camera_only) {
                     std::shared_ptr<McuHandle> mcu_device; // MCU通信句柄（串口/USB）

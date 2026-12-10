@@ -111,7 +111,7 @@ struct FireDecision {
  * @return FireDecision结构体,包含开火判断结果和详细误差数据
  *
  * @note 性能优化:使用inline和noexcept,适合高频调用场景
- * @warning pitch符号约定:当前pitch取负值是因为坐标系定义不同
+ * @warning cur_pitch 与 target_pitch 必须是同一符号约定（TF/odom）；取负只在下发给 MCU 时做
  */
 [[nodiscard]] inline FireDecision is_on_target(
     const FireDecisionConfig& cfg, double cur_yaw, double cur_pitch, double target_yaw,
@@ -126,11 +126,13 @@ struct FireDecision {
                               && cfg.fire_tol_dist_m[1] > cfg.fire_tol_dist_m[0]
                               && cfg.fire_tol_dist_m[2] > cfg.fire_tol_dist_m[1]
                               && cfg.fire_tol_dist_m[3] > cfg.fire_tol_dist_m[2];
-
+    // 检查是否启用距离-角度表模式
     if (dist_angle_mode) {
-        const double tol_deg =
-            band_tol_deg(cfg.fire_tol_dist_m, cfg.fire_tol_angle_deg, distance);
+        // 按距离分档取允许角度(度)
+        const double tol_deg = band_tol_deg(cfg.fire_tol_dist_m, cfg.fire_tol_angle_deg, distance);
+        // 转换为弧度
         shooting_range_yaw   = tol_deg * std::numbers::pi / 180.0;
+        // 假设yaw和pitch角度相等
         shooting_range_pitch = shooting_range_yaw;
     } else {
         // 旧模式：按装甲物理尺寸换算角度容差
@@ -152,8 +154,7 @@ struct FireDecision {
     // 只有yaw和pitch同时满足条件才开火
     return FireDecision{
         .fire = std::abs(core::math::normalize_angle(target_yaw - cur_yaw)) < shooting_range_yaw
-             && std::abs(core::math::normalize_angle(target_pitch - cur_pitch))
-                    < shooting_range_pitch,
+                && std::abs(core::math::normalize_angle(target_pitch - cur_pitch)) < shooting_range_pitch,
         .yaw_error            = yaw_error,
         .pitch_error          = pitch_error,
         .shooting_range_yaw   = shooting_range_yaw,

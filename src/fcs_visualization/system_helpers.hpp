@@ -8,6 +8,8 @@
 #include <cmath>
 // 圆周率常量
 #include <numbers>
+// JSON 序列化（rad_to_deg_or_null 需要输出 null）
+#include <nlohmann/json.hpp>
 // 项目自定义消息结构体定义头文件
 #include <messages.hpp>
 // 项目通用工具函数、辅助模板头文件
@@ -19,6 +21,22 @@ namespace fcs::visualization::detail {
 /// 弧度 → 度：仅用于 Foxglove / JSON 调试显示，不参与任何几何或控制计算
 [[nodiscard]] constexpr double rad_to_deg(double rad) noexcept {
     return rad * (180.0 / std::numbers::pi);
+}
+
+/**
+ * @brief 弧度 → 度，负值按“未计算”输出 null
+ *
+ * WeaponCommand 里 yaw_error / pitch_error / shooting_range_* 用 -1 作为“本帧未计算”的哨兵，
+ * 直接乘 180/π 会变成 -57.3°，把 Foxglove 图表的 Y 轴拉到 -60，正常曲线被压平。
+ * 这里把负值统一转成 null，图表会自动忽略这些点。
+ *
+ * @note 只用于上述哨兵字段；角度量（yaw/pitch/ref_*）可能合法为负，不能用这个函数
+ */
+[[nodiscard]] inline nlohmann::json rad_to_deg_or_null(double rad) {
+    if (rad < 0.0) {
+        return nullptr;
+    }
+    return rad_to_deg(rad);
 }
 
 // ============================================================================

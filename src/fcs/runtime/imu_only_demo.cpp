@@ -16,7 +16,8 @@
  *     → MCU 云台
  *
  * 安全约束：
- * 1. fire 恒为 false，只动云台不出弹；
+ * 1. fire 只在“yaw 实测与下发指令误差 < 0.5°”（sine 模式再加 pitch 误差 < 0.5°）且已使能时置 true，
+ *    未使能/保持状态恒为 false；
  * 2. yaw/pitch 输出始终钳制在配置的 ±limit 内；
  * 3. 启动时以 MCU 回传的当前姿态为摆动中心，避免从 0° 突然跳变；
  * 4. IMU 数据超过 200ms 未更新时自动停止摆动；
@@ -52,6 +53,9 @@ constexpr double kDegToRad = std::numbers::pi / 180.0;
 
 /// IMU 数据超过该时长未更新即视为失效，停止摆动（200ms）
 constexpr uint64_t kImuTimeoutNs = 200'000'000;
+
+/// 开火容差：云台实测与下发指令的夹角同时小于该值才允许开火（与实车判据同量级）
+constexpr double kFireTolRad = 0.5 * kDegToRad;
 
 /**
  * @brief 波形模式枚举
@@ -195,9 +199,10 @@ void register_imu_only_demo_system(
     const double yaw_wave_amp =
         (mode == DemoMode::Sine) ? sine_yaw_amp : (lateral_amp * (use_lateral ? 1.0 : 0.0)
                                                    + spin_amp * (use_spin ? 1.0 : 0.0));
-    // pitch 在所有模式下都只叠加一个正弦
-    const double pitch_wave_amp =
-        (mode == DemoMode::Sine) ? sine_pitch_amp : cfg.pitch_amplitude_deg * kDegToRad;
+    // pitch 只在 sine 模式按正弦摆动；小陀螺/左右平移/边走边转都是纯 yaw 运动，
+    // pitch 保持在摆动中心不动（之前这里沿用了全局 pitch 幅度，导致 spin 模式
+    // 下 pitch 也在 ±8°/0.25Hz 摆动，看起来像 yaw/pitch 用反了）。
+    const double pitch_wave_amp = (mode == DemoMode::Sine) ? sine_pitch_amp : 0.0;
 
     // true：必须收到下位机能力帧且 following=1 才启动
     // false：收到 IMU 数据后立即启动，便于无 MCU 联调时单独测试
@@ -221,6 +226,10 @@ void register_imu_only_demo_system(
         double amp_yaw{0.0};      // 适配限位后的 yaw 幅度（弧度）
         double amp_pitch{0.0};    // 适配限位后的 pitch 幅度（弧度）
         uint64_t start_ns{0};     // 本次开始摆动的时刻，用于计算相位
+        bool latched{false};      // 是否已锁存过“保持指令”（首帧 IMU 有效时锁存一次）
+        double hold_yaw{0.0};     // 未使能时持续下发的 yaw（弧度，指令空间）
+        double hold_pitch{0.0};   // 未使能时持续下发的 pitch（弧度，指令空间）
+        bool last_fire{false};    // 上一次的开火建议，用于只在跳变时打日志
     };
     auto arm = std::make_shared<ArmState>();
 
@@ -261,13 +270,24 @@ void register_imu_only_demo_system(
                 return;
             }
 
+            // ---------- 5.1b 首次锁存“保持指令” ----------
+            // 只在第一帧 IMU 有效时锁存一次，之后不再用实测姿态回填（见 5.3 说明）。
+            if (!arm->latched) {
+                arm->hold_yaw = imu->yaw;
+                // 指令空间 pitch 与上报 pitch 同号：
+                // 实测下发 S = -cmd.pitch，下位机上报 R = -S，因此 R = cmd.pitch
+                arm->hold_pitch = imu->pitch;
+                arm->latched    = true;
+                SPDLOG_INFO(
+                    "imu-only demo: hold latched yaw={:.1f}deg pitch={:.1f}deg",
+                    arm->hold_yaw / kDegToRad, arm->hold_pitch / kDegToRad);
+            }
+
             // ---------- 5.2 使能/失能状态切换 ----------
-            // 上升沿：以下位机回传的当前姿态作为摆动中心
+            // 上升沿：以当前“保持指令”作为摆动中心，与未使能时的下发值连续，切换瞬间不跳变
             if (want_arm && !arm->armed) {
-                const double raw_center_yaw = imu->yaw;
-                // 下发链路会对 pitch 取反（output_interface 里 target_pitch = -cmd.pitch），
-                // 这里换算到指令空间，保证“保持当前姿态”时不会跳变。
-                const double raw_center_pitch = -imu->pitch;
+                const double raw_center_yaw   = arm->hold_yaw;
+                const double raw_center_pitch = arm->hold_pitch;
 
                 // 幅度收缩 + 中心钳制，保证 center±amp 不越界
                 const FittedWave yaw_fit =
@@ -299,11 +319,14 @@ void register_imu_only_demo_system(
             cmd.plan_timestamp_ns = now_ns; // 计划时间戳
 
             if (!arm->armed) {
-                // 未使能：下发当前实测姿态，等价于“原地保持”，不会跳变。
-                // 这样 weapon_output 始终有最新指令，不会重复发送上一次的正弦值。
-                cmd.yaw      = imu->yaw;
-                cmd.pitch    = -imu->pitch;
-                cmd.yaw_vel  = 0.0;
+                // 未使能：持续下发“保持指令”。
+                // 不能用每帧实测姿态回填：实测与下发之间存在固定偏差
+                // （实测 yaw 稳定比下发值偏 1.8~3.5°），回填会形成正反馈，
+                // 云台会一路跑偏直到限位；pitch 若再取反则会在两个镜像位置之间抽搐。
+                // 因此只在首帧锁存一次，之后保持常量；摆动时把最后一拍的值回写到 hold。
+                cmd.yaw       = arm->hold_yaw;
+                cmd.pitch     = arm->hold_pitch;
+                cmd.yaw_vel   = 0.0;
                 cmd.pitch_vel = 0.0;
             } else {
                 // 已使能：按模式生成波形，t 为本次摆动已持续的秒数
@@ -341,11 +364,9 @@ void register_imu_only_demo_system(
                         yaw += spin_amp * (1.0 - 2.0 * uf);
                         yaw_vel += spin_amp * (-2.0 / spin_period);
                     }
-                    // 非 sine 模式的 pitch 仍然是一个可选正弦
-                    pitch     = arm->center_pitch
-                            + arm->amp_pitch * std::sin(sine_pitch_omega * t);
-                    pitch_vel = arm->amp_pitch * sine_pitch_omega
-                                * std::cos(sine_pitch_omega * t);
+                    // 非 sine 模式只做纯 yaw 运动：pitch 保持在摆动中心，不做正弦
+                    pitch     = arm->center_pitch;
+                    pitch_vel = 0.0;
                 }
 
                 // 第二道保护：最终输出再钳制一次，确保绝不越过机械限位
@@ -353,13 +374,42 @@ void register_imu_only_demo_system(
                 cmd.pitch     = std::clamp(pitch, -pitch_limit, pitch_limit);
                 cmd.yaw_vel   = yaw_vel;
                 cmd.pitch_vel = pitch_vel;
+
+                // 记录最后一拍指令：失能后“保持”就停在这里，不会跳回摆动中心
+                arm->hold_yaw   = cmd.yaw;
+                arm->hold_pitch = cmd.pitch;
             }
 
             // 角速度前馈有效：下位机可以据此做速度前馈；旧固件忽略即可
             cmd.vel_valid = true;
 
-            // 调试响应度：只动云台，不开火
-            cmd.fire = false;
+            // ===== 开火门：yaw 实测跟指令的误差小于 0.5° 即允许开火 =====
+            // 判据与实车一致：比较“实测姿态”和“本帧下发指令”，只是这里的目标来自波形而非视觉。
+            // yaw 用 remainder 取最短角差，避免 ±180° 附近误判；pitch 直接相减。
+            // spin/lateral/lateral_spin 三种模式的指令是纯 yaw 运动，pitch 只是保持中心不动，
+            // 不存在“pitch 跟上”这回事，所以这些模式只看 yaw；只有 sine 模式 pitch 也参与摆动，
+            // 才把 pitch 误差一起算进开火条件。
+            // 未使能（保持状态）不开火，避免云台静止时误触发。
+            const double yaw_err   = std::abs(
+                std::remainder(cmd.yaw - imu->yaw, 2.0 * std::numbers::pi));
+            const double pitch_err = std::abs(cmd.pitch - imu->pitch);
+            const bool yaw_on_target   = yaw_err < kFireTolRad;
+            const bool pitch_on_target = (pitch_wave_amp <= 0.0) || (pitch_err < kFireTolRad);
+            cmd.fire = arm->armed && yaw_on_target && pitch_on_target;
+            // 把误差/容差写进指令：Foxglove 面板可直接看“误差 vs 容差”，
+            // 也避免这两个字段一直是 -1 哨兵（图上显示成 -57.3° 或 null 警告）。
+            cmd.yaw_error            = yaw_err;
+            cmd.pitch_error          = pitch_err;
+            cmd.shooting_range_yaw   = kFireTolRad;
+            cmd.shooting_range_pitch = kFireTolRad;
+            if (cmd.fire != arm->last_fire) {
+                SPDLOG_INFO(
+                    "imu-only demo fire {} (yaw_err={:.2f}deg pitch_err={:.2f}deg tol=0.5deg, "
+                    "pitch_gated={})",
+                    cmd.fire, yaw_err / kDegToRad, pitch_err / kDegToRad,
+                    pitch_wave_amp > 0.0);
+                arm->last_fire = cmd.fire;
+            }
 
             // 调试字段填充，便于 Foxglove 对照指令与实测姿态
             cmd.distance      = distance;

@@ -171,14 +171,17 @@ void initialize_vision_resources(talos::World& world, const VisionConfig& vision
 
 void register_algorithm_systems(
     talos::Scheduler& scheduler, RuntimeConfig& config, const CameraConfig& camera_config, bool imu_only) {
+    // 注册L2检测系统
     L2::register_detection_systems(scheduler);
     L2::ldm::register_ldm_systems(scheduler, std::move(config.vision.ldm), camera_config);
     rune::register_rune_detection_systems(scheduler, std::move(config.vision.rune_detector));
 
+    // 注册L3跟踪系统
     L3::register_tracker_systems(scheduler, std::move(config.vision.l3->tracker));
     L3::ldm::register_naive_ldm_systems(scheduler, config.vision.naive_ldm);
     energy_meter::register_energy_meter_systems(scheduler, std::move(config.vision.energy_meter));
 
+    // 注册L4规划系统
     L4::register_l4_planning_systems(scheduler, std::move(config.vision.l4.get()));
 
     if (imu_only) {
@@ -366,9 +369,10 @@ void register_algorithm_systems(
     // L2感知层：装甲检测、LDM大符、Rune旋转能量机关图像任务
     /*L2
     ├── Armor Detection
-    ├── LDM
+    ├── LDM Detection
     └── Rune Detection*/
     const auto capabilities = runtime::backend_capabilities(config.backend);
+    // 注册L2~L4检测系统
     register_algorithm_systems(
         scheduler, config, setup_result.value().camera_config, capabilities.imu_only);
 

@@ -37,15 +37,24 @@ white_balance_auto = "Once" # "Off" | "Once" | "Continuous"
 # calibrated_height = 1024
 # strict_calibration = true
 
+#[extrinsic.gimbal_yaw.gimbal_pitch]
+#translation = [-0.00563, 0, 0.08139]
+
+#camera_link.translation = [0.148122, 0.000520, 0.148726]
+#camera_link.roll  = -0.0803
+#camera_link.pitch = 0.0859
+#camera_link.yaw   = 0.0547
+
+
 [extrinsic.gimbal_yaw.gimbal_pitch]
 translation = [-0.00563, 0, 0.08139] # 云台pitch坐标到云台yaw坐标的平移偏移
 
-# 相机相对于 pitch 安装位置的位姿（手眼标定 2026-12-09，RMS 0.036 m）
+# 相机相对于 pitch 安装位置的位姿（手眼标定 2026-12-09 17:21，RMS 0.0508 m，30 组）
 # camera_extrinsic.toml 里 rotation 是弧度，这里要填角度（度）
-camera_link.translation = [0.412702, -0.032150, -0.097384] # 相机相对 pitch 的平移(m)
-camera_link.roll = -6.1281   # 相机横滚角（度）
-camera_link.pitch = 2.1030   # 相机俯仰角（度）
-camera_link.yaw = -0.6958    # 相机偏航角（度）
+camera_link.translation = [0.070292, -0.013955, -0.082613] # 相机相对 pitch 的平移(m)
+camera_link.roll = -5.6586   # 相机横滚角（度）
+camera_link.pitch = 0.8872   # 相机俯仰角（度）
+camera_link.yaw = -1.6256    # 相机偏航角（度）
 
 muzzle_link.translation = [0.04624, 0.0, 0.0] # 枪口坐标相对pitch安装位置的偏移
 muzzle_link.roll = 0.0                        # 枪口横滚角
@@ -54,14 +63,14 @@ muzzle_link.roll = 0.0                        # 枪口横滚角
 # 压低 +n，抬高 -n
 # muzzle_link.pitch = -0.25
 
-muzzle_link.pitch = 0.6 # 枪口俯仰角补偿
-muzzle_link.yaw = -2.3  # 枪口水平角补偿
+muzzle_link.pitch = -2.7 # 枪口俯仰角补偿
+muzzle_link.yaw = 0.3  # 枪口水平角补偿
 
 
 [mcu]
 mcu_authoritative_self_color = false   # MCU是否作为自身颜色判断来源
-mcu_authoritative_bullet_speed = true # MCU是否作为弹速来源
-imu_in_degrees = true                 # MCU上报IMU角度单位：true=角度制，false=弧度制
+mcu_authoritative_bullet_speed = false # MCU是否作为弹速来源
+imu_in_degrees = false                # MCU上报IMU角度单位：true=角度制，false=弧度制（当前固件按弧度上报）
 
 bullet_speed_default = 24.0 # 默认子弹速度(m/s)
 bullet_speed_min = 20.0     # 最小子弹速度(m/s)

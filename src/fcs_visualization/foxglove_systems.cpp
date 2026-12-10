@@ -8,6 +8,8 @@
 
 // 项目调度器核心，用来注册、管理各类可视化任务系统
 #include "scheduler/scheduler.hpp"
+// 统一时钟：now_ns() 提供与消息时间戳同源的纳秒时间
+#include "core/time.hpp"
 
 namespace fcs::visualization {
 
@@ -60,6 +62,21 @@ void register_foxglove_systems(
     bool daedalus, talos::Scheduler& scheduler, talos::Scheduler* scheduler_ptr) {
     // 命名空间简写，简化下方注册函数书写
     using namespace foxglove::systems;
+
+    // ====================== 时间轴广播（与后端类型无关） ======================
+    // WebSocket 服务声明了 Time 能力，客户端时间轴的播放头靠 broadcastTime 推进。
+    // 原先只有相机标定发布（每帧图像）里才调用，ImuOnly 这类不开相机的后端从来不广播，
+    // 客户端播放头停在连接时刻，之后的消息全部落在播放头“未来”，Plot 不会绘制，
+    // 看起来就只有一条竖线。这里用 10Hz 定时系统统一广播，任何后端都推进时间轴。
+    scheduler.add_system<talos::fixed_rate<10>>(
+        "foxglove_time_broadcast",
+        [](talos::res<std::shared_ptr<FoxgloveServer>> server) {
+            // 资源包装解引用后才是 shared_ptr；服务未创建成功时直接跳过
+            const auto& srv = *server;
+            if (srv && srv->is_initialized()) {
+                srv->broadcast_time(fcs::clock::now_ns());
+            }
+        });
 
     // ====================== 分层自动化注册可视化发布系统 ======================
     // L1 底层传感器可视化：相机、IMU、雷达、编码器等原始传感器数据发布 image

@@ -22,8 +22,9 @@ public:
     // std::array<PoseMeta, kPoseCount> 表示 4 个位姿的元数据
     using PoseBundle                         = std::array<PoseMeta, kPoseCount>; // 位姿包
 
-    // 推收位姿，更新缓存。
-    void push_pose(const PoseMeta& pose, const uint8_t index) {
+    // 推收位姿，更新缓存。rx_ns 为该 seq 首个包到达本机时的 NUC 时间，
+    // 作为整帧（四路位姿 + 图像）统一的时间戳，避免同帧数据各用各的接收时刻。
+    void push_pose(const PoseMeta& pose, const uint8_t index, const uint64_t rx_ns = 0) {
         if (index >= kPoseCount) {
             return;
         }
@@ -33,7 +34,11 @@ public:
             if (is_consumed_locked(pose.frame_seq)) {
                 return; // 已交付帧的迟到 UDP 包不得再次发布。
             }
-            frames_[pose.frame_seq].poses[index] = pose;
+            auto& frame = frames_[pose.frame_seq];
+            if (frame.frame_time_ns == 0) {
+                frame.frame_time_ns = rx_ns; // 记录该帧第一次被看到的本地时间
+            }
+            frame.poses[index] = pose;
             prune_locked();  // 清理已交付的帧
         }
         signal_.notify_all();
@@ -63,10 +68,22 @@ public:
             bundle[i] = *it->second.poses[i];
         }
         // 从缓存中移除已交付的帧
+        last_bundle_time_ns_ = it->second.frame_time_ns;
         frames_.erase(it);
         // 更新 last_consumed_seq_ 为当前 seq
         last_consumed_seq_ = seq;
         return bundle;
+    }
+
+    /// 最近一次 wait_for_bundle 成功交付帧的本地时间戳（整帧统一时间）
+    [[nodiscard]] uint64_t last_bundle_time_ns() const noexcept { return last_bundle_time_ns_; }
+
+    /// 查询某 seq 的整帧本地时间；该 seq 尚未收到任何包时返回 fallback
+    [[nodiscard]] uint64_t frame_time_or(const uint64_t seq, const uint64_t fallback) const {
+        std::lock_guard lock(mutex_);
+        const auto it = frames_.find(seq);
+        return (it == frames_.end() || it->second.frame_time_ns == 0) ? fallback
+                                                                     : it->second.frame_time_ns;
     }
 
     // IMAGE_SYNC 只是“图像已经发出”的提示；TCP 帧头 seq 才是配对依据。
@@ -83,6 +100,7 @@ private:
     // 每个采集帧的位姿包。
     struct FramePoses {
         std::array<std::optional<PoseMeta>, kPoseCount> poses{};
+        uint64_t frame_time_ns{0}; // 该帧首个 UDP 包到达 NUC 的时间（整帧统一时间戳）
     };
 
     // 检查 seq 是否已交付。
@@ -119,6 +137,7 @@ private:
     std::condition_variable signal_;            // 通知等待者有新帧
     std::map<uint64_t, FramePoses> frames_;     // 按采集帧号缓存 TF 位姿
     std::optional<uint64_t> last_consumed_seq_; // 最后交付的帧号
+    uint64_t last_bundle_time_ns_{0};           // 最近一次交付帧的本地时间戳
 };
 
 } // namespace ipc::net

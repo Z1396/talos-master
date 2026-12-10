@@ -82,13 +82,6 @@ public:
     static inline ReceiveImuData* latest_imu{nullptr};
     static inline ReceiveCapabilitiesData* latest_capabilities{nullptr};
 
-    /**
-     * @brief 设置下位机 IMU 角度单位
-     * @param enabled true=固件上报角度制(deg/deg·s⁻¹)，false=弧度制(rad/rad·s⁻¹)
-     * 解析阶段统一换算为弧度，供 TF/算法直接使用。
-     */
-    static void set_imu_in_degrees(const bool enabled) noexcept { imu_in_degrees_ = enabled; }
-
     // 禁用拷贝
     Stm32Parser(const Stm32Parser&)            = delete;
     Stm32Parser& operator=(const Stm32Parser&) = delete;
@@ -213,32 +206,13 @@ private:
     static inline float ref_yaw_         = 0.0f;
     static inline float ref_pitch_       = 0.0f;
 
-    // 下位机 IMU 角度单位开关（true=角度制，解析后统一换算成弧度）
-    static inline bool imu_in_degrees_ = true;
-    static constexpr float kDegToRad   = 0.017453292519943295769f;
-
-    // 角度制 → 弧度制：角度与角速度一起换算
-    static void to_radians(ReceiveImuData& frame) noexcept {
-        frame.data.yaw       *= kDegToRad;
-        frame.data.pitch     *= kDegToRad;
-        frame.data.roll      *= kDegToRad;
-        frame.data.yaw_vel   *= kDegToRad;
-        frame.data.pitch_vel *= kDegToRad;
-        frame.data.roll_vel  *= kDegToRad;
-    }
-    static void to_radians(ReceiveSimpleImuData& frame) noexcept {
-        frame.data.yaw   *= kDegToRad;
-        frame.data.pitch *= kDegToRad;
-        frame.data.roll  *= kDegToRad;
-    }
-
     /**
      * @brief 应用一帧完整 IMU，带物理合理性检查
      *
      * 固件当前会把 1kHz 云台 IMU 与 200Hz 的零姿态帧混在同一 ID(0x01) 里。
      * 启动阶段先取 32 帧的中位数作为参考姿态（多数为真实姿态，避免锁到少数混入帧），
-     * 之后 1kHz 下相邻帧的正常角度变化远小于 0.05rad，跳变超过
-     * 「0.05rad + 角速度余量」即判定为混入帧并丢弃，保持上一帧姿态。
+     * 之后 1kHz 下相邻帧的正常角度变化远小于 0.5rad，跳变超过
+     * 「0.5rad + 角速度余量」即判定为混入帧并丢弃，保持上一帧姿态。
      */
     static void apply_full_imu(const ReceiveImuData& received) noexcept {
         const float yaw   = received.data.yaw;
@@ -270,8 +244,8 @@ private:
         const float dpitch = pitch - ref_pitch_;
         const float max_vel = std::max(
             {std::abs(received.data.yaw_vel), std::abs(received.data.pitch_vel), 0.0f});
-        // 允许的跳变：0.05 rad 基础（≈2.9°）+ 角速度余量
-        const float limit = 0.05f + 0.1f * max_vel;
+        // 允许的跳变：0.5 rad 基础 + 角速度余量
+        const float limit = 0.5f + 0.1f * max_vel;
         if (std::abs(dyaw) > limit || std::abs(dpitch) > limit) {
             ++stats_.spike;
             return; // 丢弃尖峰帧，保留上一帧姿态
@@ -303,12 +277,7 @@ private:
                 return;
             }
             if (latest_imu) {
-                // 固件按角度制上报时，先统一换算成弧度
-                ReceiveImuData converted = *received;
-                if (imu_in_degrees_) {
-                    to_radians(converted);
-                }
-                apply_full_imu(converted);
+                apply_full_imu(*received);
             }
             ++stats_.full;
         } else if (header->id == 0x03) {
@@ -332,23 +301,18 @@ private:
                     return;
                 }
                 if (latest_imu) {
-                    // 固件按角度制上报时，先统一换算成弧度
-                    ReceiveSimpleImuData converted = *received;
-                    if (imu_in_degrees_) {
-                        to_radians(converted);
-                    }
                     // 协议约定：简易包中不存在的字段按 0 处理
-                    latest_imu->header              = converted.header;
-                    latest_imu->time_stamp          = converted.time_stamp;
-                    latest_imu->data.self_color     = converted.data.self_color;
+                    latest_imu->header              = received->header;
+                    latest_imu->time_stamp          = received->time_stamp;
+                    latest_imu->data.self_color     = received->data.self_color;
                     latest_imu->data.bullet_speed   = 0.0f; // 简易包无弹速
-                    latest_imu->data.yaw            = converted.data.yaw;
-                    latest_imu->data.pitch          = converted.data.pitch;
-                    latest_imu->data.roll           = converted.data.roll;
+                    latest_imu->data.yaw            = received->data.yaw;
+                    latest_imu->data.pitch          = received->data.pitch;
+                    latest_imu->data.roll           = received->data.roll;
                     latest_imu->data.yaw_vel        = 0.0f; // 简易包无角速度
                     latest_imu->data.pitch_vel      = 0.0f;
                     latest_imu->data.roll_vel       = 0.0f;
-                    latest_imu->eof                 = converted.eof;
+                    latest_imu->eof                 = received->eof;
                 }
                 ++stats_.simple;
             } else {

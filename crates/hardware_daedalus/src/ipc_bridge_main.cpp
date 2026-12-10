@@ -50,6 +50,8 @@
 // std::ref 线程传参、std::vector 动态缓冲
 #include <functional>
 #include <vector>
+// std::sort：分段计时算 p50/p95
+#include <algorithm>
 
 // OpenCV：JPEG 解码为 cv::Mat
 #include <opencv2/imgcodecs.hpp>
@@ -197,7 +199,7 @@ void udp_recv_loop(ShmClient& client, int udp_fd, FrameSynchronizer& frame_sync)
                     * (180.0 / 3.14159265358979323846);
                 if (++pose_rx_count[header.index] % 200 == 1) {
                     std::printf(
-                        "[bridge] pose idx=%u seq=%llu src_age=%.2fms yaw=%.3fdeg\n",
+                        "[bridge] pose idx=%u seq=%llu src_age=%.2fms(incl_clock_diff) yaw=%.3fdeg\n",
                         static_cast<unsigned>(header.index),
                         static_cast<unsigned long long>(pm.frame_seq), src_age_ms, yaw_deg);
                 }
@@ -205,15 +207,14 @@ void udp_recv_loop(ShmClient& client, int udp_fd, FrameSynchronizer& frame_sync)
 
             // 云台位姿必须立即发布：图像 TCP 有积压时，image-synced 的 gimbal 会是旧数据，
             // 控制/开火门会拿 1 秒前的云台角去比当前指令。
-            if (header.index == static_cast<uint8_t>(PoseIndex::POSE_GIMBAL)) {
-                client.publish_pose(PoseIndex::POSE_GIMBAL, to_shm_pose(pm, rx_ns));
-            }
-
-            // 0-3 是 TF 四路，4 是底盘观测兼容通道
-            // 其他通道（如相机/枪口）直接发布，不参与四路配对
+            // 时间戳用“该 seq 首个包到达本机的时间”，与同帧其余 TF 和图像共用，统一 NUC 时域。
             if (header.index < FrameSynchronizer::kPoseCount) {
-                // TF 四路只入缓存；收到同 seq 图像时再成组发布，禁止“最新位姿配旧图像”。
-                frame_sync.push_pose(pm, header.index);
+                frame_sync.push_pose(pm, header.index, rx_ns);
+                if (header.index == static_cast<uint8_t>(PoseIndex::POSE_GIMBAL)) {
+                    client.publish_pose(
+                        PoseIndex::POSE_GIMBAL,
+                        to_shm_pose(pm, frame_sync.frame_time_or(pm.frame_seq, rx_ns)));
+                }
             } else {
                 // 第 4 槽是底盘观测兼容通道，不参与相机/枪口 TF 配对。
                 client.publish_pose(
@@ -326,6 +327,41 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
 
     uint64_t frame_count = 0; // 帧计数器，用于统计接收的帧数
     uint64_t drop_count  = 0; // 丢弃帧计数器，用于统计丢弃的帧数
+    // 积压保护：图像比该帧首个位姿包晚到超过该阈值时，只读不解码直接丢弃，
+    // 快速烧掉 TCP 缓冲里的历史帧，保证延迟有上界（不改变单帧 JPEG 质量）。
+    constexpr double kBacklogDropMs = 100.0;
+    uint64_t skip_backlog_count     = 0;
+
+    // ===== 图像链路分段计时（每 300 帧输出 p50/p95）=====
+    // tcp_read   ：读 40B 帧头 + JPEG 负载（含网络排队）
+    // imdecode   ：JPEG 解码成 BGR
+    // wait_bundle：等待同 seq 四路位姿（含 20ms 超时上限）
+    // publish    ：4 路位姿 + 图像写入共享内存（含 6.2MB memcpy）
+    struct StageSamples {
+        std::vector<double> tcp_read;
+        std::vector<double> imdecode;
+        std::vector<double> wait_bundle;
+        std::vector<double> publish;
+        void clear() {
+            tcp_read.clear();
+            imdecode.clear();
+            wait_bundle.clear();
+            publish.clear();
+        }
+    } stage_ms;
+    // 线性插值百分位，v 会被就地排序
+    const auto percentile = [](std::vector<double>& v, const double p) -> double {
+        if (v.empty()) {
+            return 0.0;
+        }
+        std::sort(v.begin(), v.end());
+        const size_t idx =
+            static_cast<size_t>(p * static_cast<double>(v.size() - 1));
+        return v[idx];
+    };
+    const auto to_ms = [](const auto& a, const auto& b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
 
     while (true) {
         /*- **TCP 独有，阻塞函数！
@@ -339,6 +375,7 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
         std::printf("[bridge] image sender connected\n");
 
         while (true) {
+            const auto t_stage0 = std::chrono::steady_clock::now(); // tcp_read 起点
             // 1. 精确接收 40 字节帧头
             ImageFrameHeader fh{};
             // 1.0 接收帧头是否成功
@@ -364,6 +401,27 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
             if (!recv_exact(conn_fd, jpeg_buf.data(), fh.jpeg_len)) {
                 break;
             }
+            const auto t_stage1 = std::chrono::steady_clock::now(); // tcp_read 终点
+
+            // 积压保护：TCP 读取几乎不耗时（数据已在 socket 缓冲），慢的是解码。
+            // 若本帧比它对应的首个位姿包晚到超过阈值，说明缓冲里排着历史帧，
+            // 直接丢弃本帧（不解码、不发布），用极低成本把积压清掉。
+            // 该帧的位姿缓存会随 last_consumed 推进被淘汰，不影响后续配对。
+            const uint64_t now_pre   = bridge_now_ns();
+            const uint64_t frame_ft  = frame_sync.frame_time_or(fh.seq, now_pre);
+            const double backlog_ms  = static_cast<double>(static_cast<int64_t>(now_pre)
+                                                            - static_cast<int64_t>(frame_ft))
+                                      * 1e-6;
+            if (backlog_ms > kBacklogDropMs) {
+                ++skip_backlog_count;
+                if (skip_backlog_count % 30 == 1) {
+                    std::printf(
+                        "[bridge] backlog drop: seq=%llu age=%.1fms (skipped %llu)\n",
+                        static_cast<unsigned long long>(fh.seq), backlog_ms,
+                        static_cast<unsigned long long>(skip_backlog_count));
+                }
+                continue;
+            }
 
             // 4. 解码 JPEG → BGR Mat
             /*参数解释：
@@ -384,6 +442,7 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
             - `mat.cols`：图像宽度
             - `mat.type()`：`CV_8UC3`，3 通道 8 位 BGR 像素*/
             const cv::Mat mat = cv::imdecode(raw, cv::IMREAD_COLOR);
+            const auto t_stage2 = std::chrono::steady_clock::now(); // imdecode 终点
             if (mat.empty()) {
                 ++drop_count;
                 continue;
@@ -413,28 +472,43 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
                 }
                 continue;
             }
+            const auto t_stage3 = std::chrono::steady_clock::now(); // wait_bundle 终点
 
-            // 同一组数据共享一个 NUC 接收时刻，并严格先位姿、后图像提交。
-            // 图像元数据是消费者可见的提交标记，因此 Talos 读到图像时配套 TF 已就绪。
-            const uint64_t timestamp_ns = bridge_now_ns();
+            // 同一组数据共享“该 seq 首个包到达 NUC 的时间”，并严格先位姿、后图像提交。
+            // 这样同一帧的四路 TF、图像、ImageSync 时间戳完全一致，且不引入跨机器时钟差。
+            const uint64_t frame_time_ns = frame_sync.last_bundle_time_ns();
+            const uint64_t now_ns        = bridge_now_ns();
             for (size_t i = 0; i < FrameSynchronizer::kPoseCount; ++i) {
                 // 云台位姿已在 UDP 收包时立即发布，禁止用图片配对时的旧 gimbal 覆盖
                 if (i == static_cast<size_t>(PoseIndex::POSE_GIMBAL)) {
                     continue;
                 }
-                client.publish_pose(static_cast<PoseIndex>(i), to_shm_pose((*poses)[i], timestamp_ns));
+                client.publish_pose(static_cast<PoseIndex>(i), to_shm_pose((*poses)[i], frame_time_ns));
             }
-            client.publish_image(mat, fh.seq, timestamp_ns);
+            client.publish_image(mat, fh.seq, frame_time_ns);
+            const auto t_stage4 = std::chrono::steady_clock::now(); // publish 终点
 
-            // 图像端到端年龄：仿真发送时间 → 桥接收。6.2MB×160Hz 的 TCP 很容易积压到这里。
+            // 记录本帧四段耗时（仅统计成功发布的帧）
+            stage_ms.tcp_read.push_back(to_ms(t_stage0, t_stage1));
+            stage_ms.imdecode.push_back(to_ms(t_stage1, t_stage2));
+            stage_ms.wait_bundle.push_back(to_ms(t_stage2, t_stage3));
+            stage_ms.publish.push_back(to_ms(t_stage3, t_stage4));
+
+            // 图像处理年龄：
+            //   bridge_age = NUC 收到该帧首个包 → 图像解码/配对完成（本机耗时，真实可优化）
+            //   source_age = 仿真端发包时间 → 当前，含两端 system_clock 差，仅作源端诊断
             if (frame_count % 30 == 0) {
-                const double image_age_ms =
-                    static_cast<double>(static_cast<int64_t>(timestamp_ns)
+                const double bridge_age_ms =
+                    static_cast<double>(static_cast<int64_t>(now_ns)
+                                        - static_cast<int64_t>(frame_time_ns))
+                    * 1e-6;
+                const double source_age_ms =
+                    static_cast<double>(static_cast<int64_t>(now_ns)
                                         - static_cast<int64_t>(fh.timestamp_ns))
                     * 1e-6;
                 std::printf(
-                    "[bridge] image seq=%llu age=%.1fms\n",
-                    static_cast<unsigned long long>(fh.seq), image_age_ms);
+                    "[bridge] image seq=%llu bridge_age=%.1fms source_age=%.1fms(incl_clock_diff)\n",
+                    static_cast<unsigned long long>(fh.seq), bridge_age_ms, source_age_ms);
             }
             // 帧计数器增加
             ++frame_count;
@@ -443,9 +517,21 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
             // 打印格式：[bridge] images: 123456 (dropped 7890)
             if (frame_count % 300 == 0) {
                 std::printf(
-                    "[bridge] images: %llu (dropped %llu)\n",
+                    "[bridge] images: %llu (dropped %llu, backlog_skipped %llu)\n",
                     static_cast<unsigned long long>(frame_count),
-                    static_cast<unsigned long long>(drop_count));
+                    static_cast<unsigned long long>(drop_count),
+                    static_cast<unsigned long long>(skip_backlog_count));
+                // 分段耗时 p50/p95：定位 bridge_age 主要花在哪一段
+                std::printf(
+                    "[bridge] stages p50/p95: tcp_read=%.1f/%.1fms imdecode=%.1f/%.1fms "
+                    "wait_bundle=%.1f/%.1fms publish=%.1f/%.1fms samples=%zu\n",
+                    percentile(stage_ms.tcp_read, 0.50), percentile(stage_ms.tcp_read, 0.95),
+                    percentile(stage_ms.imdecode, 0.50), percentile(stage_ms.imdecode, 0.95),
+                    percentile(stage_ms.wait_bundle, 0.50),
+                    percentile(stage_ms.wait_bundle, 0.95),
+                    percentile(stage_ms.publish, 0.50), percentile(stage_ms.publish, 0.95),
+                    stage_ms.tcp_read.size());
+                stage_ms.clear();
             }
         }
         std::printf("[bridge] image sender disconnected\n");

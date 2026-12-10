@@ -38,6 +38,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -52,6 +53,7 @@
 
 #if TALOS_HAS_OPENVINO
 # include <openvino/openvino.hpp>
+# include <openvino/core/preprocess/pre_post_process.hpp>
 #endif
 
 // macOS平台特定头文件：CoreML执行提供器
@@ -232,6 +234,26 @@ constexpr std::array<ClassMapping, 64> g_class_mappings = {
      {ArmorColor::Purple, ArmorName::Base},
      }
 };
+
+/**
+ * @brief shenzhen 四点模型（shenzhen-0526 / shenzhen-0708）的输出布局
+ *
+ * 模型输出 [1, 25200, 22]，每行 22 个 float（已由 ONNX 图内完成 anchor/grid 解码）：
+ * - [0..7]   四角关键点，输入图像（640x640）像素系，顺序：左上、左下、右下、右上
+ * - [8]      objectness logit（唯一置信度来源，过 sigmoid）
+ * - [9..13]  颜色头 5 类 logit
+ * - [14..21] 编号头 8 类 logit
+ *
+ * 颜色头 / 编号头的顺序由实测确定（改灯条颜色、改数字后观察 argmax 变化）：
+ * - 颜色：0=红、1=蓝、2=其他（灰/白/绿/紫都落到 2），3/4 在实测中从未被激活
+ * - 编号：1、2、3、4、5、前哨站、哨兵、基地（与 models/label.txt 顺序一致）
+ */
+constexpr std::array<ArmorColor, 5> g_shenzhen_colors = {
+    ArmorColor::Red, ArmorColor::Blue, ArmorColor::Neutral, ArmorColor::Purple, ArmorColor::Neutral};
+
+constexpr std::array<ArmorName, 8> g_shenzhen_names = {
+    ArmorName::One,   ArmorName::Two,   ArmorName::Three, ArmorName::Four,
+    ArmorName::Five,  ArmorName::Outpost, ArmorName::Sentry, ArmorName::Base};
 
 } // anonymous namespace
 
@@ -573,11 +595,18 @@ std::expected<OrtBackend, std::string> OrtBackend::create(Config config) noexcep
                                     && static_cast<int64_t>(ov_shape[2]) == impl.input_shape[2]
                                     && static_cast<int64_t>(ov_shape[3]) == impl.input_shape[3];
                 if (shape_ok) {
-                    impl.ov_compiled = core.compile_model(model, cfg.openvino_device);
+                    // 模型输入可能是 float16（如 shenzhen-0526）：若直接用 float32 缓冲区
+                    // 构造 f16 张量，OpenVINO 会把 f32 的字节按 f16 解释，输出全部变成 NaN。
+                    // 这里把输入张量精度固定为 f32，精度转换交给 OpenVINO 内部完成。
+                    ov::preprocess::PrePostProcessor ppp(model);
+                    ppp.input(0).tensor().set_element_type(ov::element::f32);
+                    impl.ov_compiled = core.compile_model(ppp.build(), cfg.openvino_device);
                     impl.ov_request.emplace(impl.ov_compiled->create_infer_request());
                     selected_provider = "OpenVINO(" + cfg.openvino_device + ")";
                     SPDLOG_INFO(
-                        "[OrtBackend] Native OpenVINO enabled: device={}", cfg.openvino_device);
+                        "[OrtBackend] Native OpenVINO enabled: device={}, input precision={}",
+                        cfg.openvino_device,
+                        impl.ov_compiled->input(0).get_element_type().to_string());
                 } else {
                     SPDLOG_WARN(
                         "[OrtBackend] OpenVINO input shape mismatch, skip native OpenVINO");
@@ -635,7 +664,7 @@ std::expected<OrtBackend, std::string> OrtBackend::create(Config config) noexcep
  * @note 该函数noexcept，不会抛出异常
  */
 OrtBackend::PreprocContext
-    OrtBackend::preprocess(const cv::Mat& image, const ArmorOrtConfig& /*cfg*/) const noexcept {
+    OrtBackend::preprocess(const cv::Mat& image, const ArmorOrtConfig& cfg) const noexcept {
     // 初始化预处理上下文
     PreprocContext ctx;
     ctx.orig_w = image.cols;// 原始图像宽度
@@ -697,7 +726,12 @@ OrtBackend::PreprocContext
     cv::copyMakeBorder(
         resized, resized, top, bottom, left, right, cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0));
 
-    // 步骤7: 像素值归一化到[0,1]
+    // 步骤7: 可选 BGR→RGB（Ultralytics 导出的模型通常期望 RGB 输入）
+    if (cfg.swap_rb) {
+        cv::cvtColor(resized, resized, cv::COLOR_BGR2RGB);
+    }
+
+    // 步骤8: 像素值归一化到[0,1]
     resized.convertTo(resized, CV_32F, 1.0f / 255.0f);
     ctx.preprocessed = resized;
 
@@ -905,7 +939,126 @@ OrtBackend::postprocess(const PreprocContext& ctx, const ArmorOrtConfig& cfg) co
     const int max_det    = static_cast<int>(shape[1]);
     // 每一条检测结果的特征维度长度
     const int output_dim = static_cast<int>(shape[2]);
-    
+
+    // ==================== shenzhen 四点模型（输出 22 维） ====================
+    // 形状 [1, N, 22]，每行：
+    //   [0..7]   四角关键点，已由模型解码到输入图像像素系，顺序：左上、左下、右下、右上
+    //   [8]      objectness logit
+    //   [9..13]  颜色头 5 类 logit，[14..21] 编号头 8 类 logit
+    // 置信度 = sigmoid(objectness)；NMS 由调用方 detect() 统一执行。
+    if (output_dim == 22) {
+        static bool logged_shenzhen = false;
+        if (!logged_shenzhen) {
+            SPDLOG_INFO(
+                "[OrtBackend] shenzhen-style output detected: anchors={}, layout=kpts(8)+obj(1)+"
+                "color(5)+name(8)",
+                max_det);
+            logged_shenzhen = true;
+        }
+        const float conf_thresh = static_cast<float>(cfg.confidence_threshold);
+        const float scale_x     = 1.0f / ctx.scale_x;
+        const float scale_y     = 1.0f / ctx.scale_y;
+
+        struct Candidate {
+            float score;
+            int idx;
+        };
+        std::vector<Candidate> candidates;
+        candidates.reserve(256);
+
+        float max_obj_logit = -std::numeric_limits<float>::infinity();
+        for (int i = 0; i < max_det; ++i) {
+            const float* row = p + i * output_dim;
+            const float obj  = row[8];
+            if (!std::isfinite(obj)) {
+                continue;
+            }
+            max_obj_logit = std::max(max_obj_logit, obj);
+            const float score = 1.0f / (1.0f + std::exp(-obj));
+            if (score < conf_thresh) {
+                continue;
+            }
+            candidates.push_back({score, i});
+        }
+
+        // 候选过多时只保留 top-N（top_k 的 8 倍，至少 256），避免 NMS 退化
+        const size_t cap = std::max<size_t>(256, static_cast<size_t>(cfg.top_k) * 8);
+        if (candidates.size() > cap) {
+            std::nth_element(
+                candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(cap),
+                candidates.end(),
+                [](const Candidate& lhs, const Candidate& rhs) { return lhs.score > rhs.score; });
+            candidates.resize(cap);
+        }
+
+        detections.reserve(candidates.size());
+        for (const auto& cand : candidates) {
+            const float* row = p + static_cast<size_t>(cand.idx) * output_dim;
+
+            // 颜色头 [9..13] 与编号头 [14..21] 相互独立，各自取 argmax
+            int color_idx    = 0;
+            float color_best = row[9];
+            for (int c = 1; c < 5; ++c) {
+                if (row[9 + c] > color_best) {
+                    color_best = row[9 + c];
+                    color_idx  = c;
+                }
+            }
+            int name_idx    = 0;
+            float name_best = row[14];
+            for (int c = 1; c < 8; ++c) {
+                if (row[14 + c] > name_best) {
+                    name_best = row[14 + c];
+                    name_idx  = c;
+                }
+            }
+
+            // 关键点顺序已是业务标准顺序：左上、左下、右下、右上
+            std::array<cv::Point2f, 4> pts{{
+                cv::Point2f(row[0], row[1]),
+                cv::Point2f(row[2], row[3]),
+                cv::Point2f(row[4], row[5]),
+                cv::Point2f(row[6], row[7]),
+            }};
+            for (auto& pt : pts) {
+                pt.x = (pt.x - ctx.pad_x) / scale_x;
+                pt.y = (pt.y - ctx.pad_y) / scale_y;
+            }
+            if (!std::isfinite(pts[0].x) || !std::isfinite(pts[0].y)) {
+                continue;
+            }
+
+            ArmorDetection det(
+                pts, g_shenzhen_names[static_cast<size_t>(name_idx)],
+                g_shenzhen_colors[static_cast<size_t>(color_idx)], cand.score);
+            if (det.area > 0) {
+                detections.push_back(det);
+            }
+        }
+
+        // 调试：每 60 帧打印一次候选/检测概况，便于定位是阈值、类别映射还是下游过滤的问题
+        static int dbg_frames = 0;
+        if (++dbg_frames % 60 == 0) {
+            if (!candidates.empty()) {
+                const auto top = *std::max_element(
+                    candidates.begin(), candidates.end(),
+                    [](const Candidate& lhs, const Candidate& rhs) {
+                        return lhs.score < rhs.score;
+                    });
+                const float* row = p + static_cast<size_t>(top.idx) * output_dim;
+                SPDLOG_INFO(
+                    "[OrtBackend] shenzhen: candidates={} detections={} max_obj_logit={:.2f} "
+                    "top_score={:.3f} kpt0=({:.0f},{:.0f})",
+                    candidates.size(), detections.size(), max_obj_logit, top.score, row[0], row[1]);
+            } else {
+                SPDLOG_INFO(
+                    "[OrtBackend] shenzhen: candidates=0 detections=0 max_obj_logit={:.2f}",
+                    max_obj_logit);
+            }
+        }
+        return detections;
+    }
+
     // 本模型每条检测至少14个float：xywh + conf + cls + 4组关键点(x,y)
     // 4+1+1 + 4*2 = 14
     if (output_dim < 14) {

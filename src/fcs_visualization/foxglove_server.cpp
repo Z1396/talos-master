@@ -200,9 +200,7 @@ void FoxgloveServer::publish_camera_calibration(
         return;
 
     // 广播当前时间戳，同步上位机时钟
-    if (websocket_server_) {
-        websocket_server_->broadcastTime(timestamp_ns);
-    }
+    broadcast_time(timestamp_ns);
 
     // 组装 Foxglove 标准相机标定消息体
     ::foxglove::schemas::CameraCalibration calib;

@@ -1,31 +1,80 @@
 [camera]
-camera_matrix = [1799.79220846, 0.000, 709.21239407, 0.000, 1799.56472921, 547.41659289, 0.000, 0.000, 1.000]
-distort_coefficient = [-0.07595256, 0.17834209, -0.00007078, -0.00039638, -0.13430693]
-width = 1440
-height = 1080
+#camera_matrix = [2451.41, 0, 799.83, 0, 2455.74, 566.662, 0, 0, 1]
+#distort_coefficient = [-0.022426, 0.23621, 0.00142727, 0.00490628, -0.343924] # 畸变参数(k1,k2,p1,p2,k3)
+
+#daedalus的相机参数
+camera_matrix = [1298.81, 0, 717.648, 0, 1299.22, 551.304, 0, 0, 1]
+distort_coefficient = [-0.00520578, 0.013556, 0.00198823, -0.00063846, -0.00371566] # 畸变参数(k1,k2,p1,p2,k3)
+
+width = 1440 # 图像宽度
+height = 1080 # 图像高度 
+
+# 相机驱动类型："hikrobot"（海康）| "dahua"（大华/华睿 IMVApi）
+# 只改这一行即可切换驱动；大华实际分辨率会被驱动读取并覆盖到 CameraConfig
+camera_type = "hikrobot"
 
 # [calibration_info]
-# rms_error = 0.05891424
-# per_view_error = [0.006166, 0.005505, 0.005970, 0.005442, 0.005974, 0.006402, 0.006163, 0.005895, 0.005161, 0.005103, 0.005242, 0.005046, 0.006731, 0.005772, 0.005796, 0.005020, 0.007162, 0.005998, 0.005269, 0.004531, 0.005865, 0.005691, 0.005266, 0.004897, 0.005119, 0.004856, 0.005506, 0.005958, 0.004926, 0.005936, 0.006030, 0.006848, 0.004389, 0.005354, 0.005008, 0.004740, 0.004759, 0.005386, 0.005446, 0.005450, 0.005381, 0.005717, 0.005281, 0.005391]
-# calibrate_at = "2026-05-23T10:40:58.804443+00:00"
+# rms_error = 0.349039   # 内参标定均方根误差（2026-11-13，31组样本）
+# num_samples = 31       # 标定使用样本数量
 
 [camera.profile]
-trigger_mode = false
-invert_image = false
-exposure_time_us = 5000  # 0.15ms in microseconds
-gain = 16.9
+trigger_mode = false     # 是否使用外部触发模式
+invert_image = true     # 是否翻转图像
+exposure_time_us = 5000  # 曝光时间(微秒)
+gain = 16.0              # 相机增益
+
+# 大华专用覆盖参数（可选；不填则沿用上面 [camera.profile] 的海康参数）
+[camera.dahua]
+exposure_time_us = 2000    # 10ms，50Hz灯光下减少频闪
+gain = 8.0                  # 大华增益范围 1~32
+white_balance_auto = "Once" # "Off" | "Once" | "Continuous"
+
+# 大华 1280x1024 标定后把下面几项填上；不填会继续用上面的海康 1440x1080 内参，
+# PnP 会有系统误差。strict_calibration=true 时尺寸/内参不匹配会直接拒绝启动。
+# camera_matrix = [fx, 0, cx, 0, fy, cy, 0, 0, 1]
+# distort_coefficient = [k1, k2, p1, p2, k3]
+# calibrated_width = 1280
+# calibrated_height = 1024
+# strict_calibration = true
+
+
+
+
+#[extrinsic.gimbal_yaw.gimbal_pitch]
+translation = [-0.00563, 0, 0.08139]
+
+camera_link.translation = [0.148122, 0.000520, 0.148726]
+camera_link.roll  = -0.0803
+camera_link.pitch = 0.0859
+camera_link.yaw   = 0.0547
+
 
 [extrinsic.gimbal_yaw.gimbal_pitch]
-translation = [0, 0, 0]
+#translation = [-0.00563, 0, 0.08139] # 云台pitch坐标到云台yaw坐标的平移偏移
 
-camera_link.translation = [0.1760306, 0, 0.00]
+# 相机相对于 pitch 安装位置的位姿（手眼标定 2026-12-09 17:21，RMS 0.0508 m，30 组）
+# camera_extrinsic.toml 里 rotation 是弧度，这里要填角度（度）
+#camera_link.translation = [0.070292, -0.013955, -0.082613] # 相机相对 pitch 的平移(m)
+#camera_link.roll = -5.6586   # 相机横滚角（度）
+#camera_link.pitch = 0.8872   # 相机俯仰角（度）
+#camera_link.yaw = -1.6256    # 相机偏航角（度）
 
-muzzle_link.translation = [0.1760306, 0.0, 0.0]
+muzzle_link.translation = [0.04624, 0.0, 0.0] # 枪口坐标相对pitch安装位置的偏移
+muzzle_link.roll = 0.0                        # 枪口横滚角
+
+# 偏高就+n，偏低就-n
+# 压低 +n，抬高 -n
+# muzzle_link.pitch = -0.25
+
+muzzle_link.pitch = -2.7 # 枪口俯仰角补偿
+muzzle_link.yaw = 0.3  # 枪口水平角补偿
+
 
 [mcu]
-mcu_backend = "Serial"
-mcu_authoritative_self_color = false
-mcu_authoritative_bullet_speed = false
-bullet_speed_default = 500.0
-bullet_speed_min = 500.0
-bullet_speed_max = 500.0
+mcu_authoritative_self_color = false   # MCU是否作为自身颜色判断来源
+mcu_authoritative_bullet_speed = false # MCU是否作为弹速来源
+imu_in_degrees = false                # MCU上报IMU角度单位：true=角度制，false=弧度制（当前固件按弧度上报）
+
+bullet_speed_default = 24.0 # 默认子弹速度(m/s)
+bullet_speed_min = 20.0     # 最小子弹速度(m/s)
+bullet_speed_max = 25.0     # 最大子弹速度(m/s)

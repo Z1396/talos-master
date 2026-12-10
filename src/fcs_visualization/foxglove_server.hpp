@@ -293,6 +293,22 @@ public:
         const std::vector<double>& distortion, uint64_t timestamp_ns = 0);
 
     /**
+     * @brief 向所有客户端广播服务端当前时间（时间轴同步）
+     * @param timestamp_ns 当前时间戳(纳秒)
+     *
+     * WebSocket 服务创建时声明了 Time 能力，客户端的时间轴播放头由这条消息推进。
+     * 原先只有相机标定发布（publish_camera_calibration）里才广播，等于只有开相机的
+     * 后端（Daedalus/Direct/CameraOnly）在推进时间轴；ImuOnly 没有相机，从不广播，
+     * 客户端播放头停在连接时刻，之后所有消息都落在播放头“未来”而不会被绘制，
+     * 表现就是 Plot 只剩一条压在播放头上的竖线。这里改成独立定时广播，与后端无关。
+     */
+    void broadcast_time(uint64_t timestamp_ns) noexcept {
+        if (websocket_server_) {
+            websocket_server_->broadcastTime(timestamp_ns);
+        }
+    }
+
+    /**
      * @brief 批量发布坐标变换(TF)树
      * @param tf_buffer 坐标变换缓冲区
      * @param timestamp_ns 时间戳
