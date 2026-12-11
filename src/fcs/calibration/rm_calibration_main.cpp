@@ -379,6 +379,8 @@ int main(int argc, char* argv[]) {
                     } else {
                         SPDLOG_INFO("相机内参已保存至: {}", config->output.intrinsic_path);
                         SPDLOG_INFO("内参标定重投影RMS误差: {:.4f} 像素", result->rms_error);
+                        // 逐项打印质量验收结论：RMS 单看无法判断内参是否可用
+                        SPDLOG_INFO("\n{}", format_intrinsic_quality_report(*result));
                         status->state = CalibrationState::Completed;
                     }
                 } else {

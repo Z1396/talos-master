@@ -57,7 +57,6 @@ public:
             if (!latest_result) {
                 return;
             }
-
             // ============ 时间戳ts：我们想要查询这个时刻的坐标变换 ============
             // 按目标时间戳插值获取变换
             auto tf_result = buffer.lookup(ts, interpolate);
@@ -65,7 +64,6 @@ public:
             if (!tf_result) {
                 tf_result = latest_result;
             }
-
             // 获取缓存整体时间区间 [起始时间, 结束时间]
             const auto time_range = buffer.time_range();
             // 判断静态变换：缓存起止时间都为0，代表固定不变的静态TF（比如相机外参、安装偏移，永远不变）

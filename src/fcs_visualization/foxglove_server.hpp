@@ -228,6 +228,9 @@ class FoxgloveServer {
 private:
     // 私有构造令牌：外部无法直接构造，强制通过工厂创建
     struct ConstructorToken {
+        // explicit：禁止隐式转换，必须显式写 ConstructorToken{}，不会随便传别的类型冒充令牌
+        // = default：编译器生成默认无参构造，空结构体，没有任何成员，只起 “通行证标记” 作用；
+        // 无任何数据，纯编译期校验，运行时零开销。
         explicit ConstructorToken() = default;
     };
     /*友元规则：被 friend 标记的类，可以访问本类所有 private 成员。
@@ -249,10 +252,12 @@ public:
      * @param mcap_writer MCAP文件写入实例（可选）
      */
     explicit FoxgloveServer(
-        ConstructorToken, ::foxglove::Context context, FoxgloveChannels channels,
-        std::optional<::foxglove::SystemInfoPublisher> publisher,
-        std::optional<::foxglove::WebSocketServer> websocket_server,
-        std::optional<::foxglove::McapWriter> mcap_writer);
+        ConstructorToken,                               // 私有令牌，限制外部实例化
+        ::foxglove::Context context,                    // Foxglove SDK上下文
+        FoxgloveChannels channels,                      // 所有通信通道集合
+        std::optional<::foxglove::SystemInfoPublisher> publisher,// 系统信息发布器
+        std::optional<::foxglove::WebSocketServer> websocket_server,// WebSocket服务实例（可选）
+        std::optional<::foxglove::McapWriter> mcap_writer);// MCAP文件写入实例（可选）
 
     // 析构函数：停止线程、释放资源
     ~FoxgloveServer();
@@ -304,6 +309,8 @@ public:
      */
     void broadcast_time(uint64_t timestamp_ns) noexcept {
         if (websocket_server_) {
+            // 广播时间戳到所有客户端
+            // 客户端的时间轴播放头会根据这条消息推进
             websocket_server_->broadcastTime(timestamp_ns);
         }
     }

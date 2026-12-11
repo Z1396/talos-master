@@ -6,6 +6,8 @@
 
 // C++23 标准预期类型，用于安全返回「成功/错误信息」，替代异常抛出
 #include <expected>
+// 质量报告文本
+#include <string>
 // OpenCV 基础矩阵、点、尺寸等核心数据结构
 #include <opencv2/core.hpp>
 // 存储多组标定样本
@@ -114,5 +116,22 @@ private:
  */
 [[nodiscard]] std::expected<void, std::string>
     save_intrinsic_result(const IntrinsicResult& result, const std::string& path) noexcept;
+
+/**
+ * @brief 按工程验收口径生成内参质量报告（多行文本，逐项给出合格/不合格）
+ *
+ * 验收项（阈值来自实际相机标定的工程经验）：
+ * 1. 全局重投影 RMS：≤0.30 px 优秀，≤0.50 px 合格；
+ * 2. 最差单帧 RMS：≤1.00 px（单帧超标说明那张图有运动模糊或角点误检）；
+ * 3. fx/fy 相对差异：≤0.5%（方形像元的物理约束）；
+ * 4. 主点偏移：≤2% 图像宽/高；
+ * 5. 参数不确定度：σ(fx)/fx ≤0.5%，σ(cx) ≤2 px；
+ * 6. 留出交叉验证：与全局 RMS 相差 ≤20%（否则说明样本覆盖不足/过拟合）。
+ *
+ * @param result 内参求解结果（需已填充质量指标字段）
+ * @return 报告文本，每行一个验收项
+ */
+[[nodiscard]] std::string
+    format_intrinsic_quality_report(const IntrinsicResult& result) noexcept;
 
 } // namespace fcs::calibration

@@ -28,6 +28,8 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+// ioctl(FIONREAD)：查询 TCP 接收缓冲里还排着多少字节
+#include <sys/ioctl.h>
 // close 系统调用
 #include <unistd.h>
 
@@ -327,10 +329,9 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
 
     uint64_t frame_count = 0; // 帧计数器，用于统计接收的帧数
     uint64_t drop_count  = 0; // 丢弃帧计数器，用于统计丢弃的帧数
-    // 积压保护：图像比该帧首个位姿包晚到超过该阈值时，只读不解码直接丢弃，
+    // 积压保护：socket 里还排着至少一整帧时，只读不解码直接丢弃，
     // 快速烧掉 TCP 缓冲里的历史帧，保证延迟有上界（不改变单帧 JPEG 质量）。
-    constexpr double kBacklogDropMs = 100.0;
-    uint64_t skip_backlog_count     = 0;
+    uint64_t skip_backlog_count = 0;
 
     // ===== 图像链路分段计时（每 300 帧输出 p50/p95）=====
     // tcp_read   ：读 40B 帧头 + JPEG 负载（含网络排队）
@@ -404,20 +405,19 @@ void tcp_image_loop(ShmClient& client, uint16_t image_port, FrameSynchronizer& f
             const auto t_stage1 = std::chrono::steady_clock::now(); // tcp_read 终点
 
             // 积压保护：TCP 读取几乎不耗时（数据已在 socket 缓冲），慢的是解码。
-            // 若本帧比它对应的首个位姿包晚到超过阈值，说明缓冲里排着历史帧，
-            // 直接丢弃本帧（不解码、不发布），用极低成本把积压清掉。
-            // 该帧的位姿缓存会随 last_consumed 推进被淘汰，不影响后续配对。
-            const uint64_t now_pre   = bridge_now_ns();
-            const uint64_t frame_ft  = frame_sync.frame_time_or(fh.seq, now_pre);
-            const double backlog_ms  = static_cast<double>(static_cast<int64_t>(now_pre)
-                                                            - static_cast<int64_t>(frame_ft))
-                                      * 1e-6;
-            if (backlog_ms > kBacklogDropMs) {
+            // 只要 socket 里还排着至少一整帧，就直接丢弃本帧（不解码、不发布），
+            // 用极低成本把积压清掉；队列里没有下一帧时照常处理，绝不会饿死链路。
+            // 判据用真实队列深度（FIONREAD），不再用“本帧比首个位姿包晚到多久”去推断：
+            // 仿真端位姿先于图像发出时两者天然相差上百毫秒，用时间差会把每一帧都判成积压。
+            int pending_bytes = 0;
+            const bool queue_has_next = ioctl(conn_fd, FIONREAD, &pending_bytes) == 0
+                                        && static_cast<uint64_t>(pending_bytes) > fh.jpeg_len;
+            if (queue_has_next) {
                 ++skip_backlog_count;
                 if (skip_backlog_count % 30 == 1) {
                     std::printf(
-                        "[bridge] backlog drop: seq=%llu age=%.1fms (skipped %llu)\n",
-                        static_cast<unsigned long long>(fh.seq), backlog_ms,
+                        "[bridge] backlog drop: seq=%llu pending=%dB (skipped %llu)\n",
+                        static_cast<unsigned long long>(fh.seq), pending_bytes,
                         static_cast<unsigned long long>(skip_backlog_count));
                 }
                 continue;

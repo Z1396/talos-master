@@ -199,8 +199,12 @@ void FoxgloveServer::publish_camera_calibration(
     if (!channels_.camera_calib_ch)
         return;
 
-    // 广播当前时间戳，同步上位机时钟
-    broadcast_time(timestamp_ns);
+    // 注意：这里绝对不能用图像时间戳去广播服务端时间。
+    // 客户端的播放头跟随服务端广播的时间，而图像时间戳是“该帧首个位姿包到达本机的时刻”，
+    // 桥接一旦积压/断流就会明显落后于当前时刻。广播它会把播放头钉在过去，
+    // 之后所有按当前时刻记录的消息都落在播放头“未来”，面板一律不绘制，
+    // 表现就是所有图表只剩一条压在播放头上的竖线。
+    // 服务端时间统一由 foxglove_time_broadcast 定时系统广播当前时刻。
 
     // 组装 Foxglove 标准相机标定消息体
     ::foxglove::schemas::CameraCalibration calib;
@@ -320,8 +324,12 @@ void FoxgloveServer::message_sender_thread() {
 
     // 调用私有构造函数，生成 FoxgloveServer 实例并包装为 unique_ptr 返回
     return std::make_unique<FoxgloveServer>(
-        FoxgloveServer::ConstructorToken{}, std::move(context), std::move(channels),
-        std::move(publisher.value()), std::move(websocket_server), std::move(mcap_writer));
+        FoxgloveServer::ConstructorToken{}, // 私有令牌，限制外部实例化
+        std::move(context), // Foxglove SDK上下文
+        std::move(channels), // 所有通信通道集合
+        std::move(publisher.value()), // 系统信息发布器
+        std::move(websocket_server), // WebSocket服务实例（可选）
+        std::move(mcap_writer));// MCAP文件写入实例（可选）
 }
 
 /**

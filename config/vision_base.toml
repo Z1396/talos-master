@@ -6,7 +6,7 @@
 # Axera：爱芯AX650嵌入式NPU专用模型推理
 backend_type = "OnnxRuntime"  # Options: "Traditional", "OnnxRuntime", "TensorRT", "Axera"
 detect_color = "Blue"          # 敌方装甲颜色：Red / Blue，二值化阈值自动匹配红蓝通道
-capabilities = ["Armor"]       # 当前启用识别任务：Armor装甲板、Rune大符、Ldm小符、Quanta  (Foxglove高速视频流可视化推流)
+capabilities = [ "Rune"]       # 当前启用识别任务：Armor装甲板、Rune大符、Ldm小符、Quanta  (Foxglove高速视频流可视化推流)
 
 # ====================== [quanta_filter] 图像预处理流水线 ======================
 # 相机原图预处理模块：降噪、锐化、饱和度、轮廓增强、量化压缩
@@ -113,7 +113,7 @@ armor_max_angle = 40.0                     # 装甲整体倾斜角上限
 
 # ====================== 数字分类器：装甲数字识别MLP ======================
 # 所有推理后端共用，识别装甲板上0-5数字
-classifier_model_path = "models/mlp_finetuned.onnx"  # 数字分类ONNX模型路径
+classifier_model_path = "models/mlp.onnx"  # 数字分类ONNX模型路径
 classifier_confidence_threshold = 0.1               # 分类置信度阈值，低于丢弃
 classifier_enable_type_filtering = false            # 是否过滤无效数字类别
 classifier_use_softmax = true                       # 输出前启用softmax归一化概率
@@ -340,7 +340,7 @@ rho = 1.225          # 空气密度 kg/m³
 # ============================================================================
 # [fire_decision] 开火判断逻辑
 [fire_decision]  # ◈ 表26·L5开火判断·误差阈值与射击窗口尺寸
-fire_thresh = 0.0274533  # 预测弹着点与目标误差阈值(rad)，小于允许开火相当于0.0274533弧度误差=2.0°
+fire_thresh = 0.0087266  # 预测弹着点与目标误差阈值(rad)，小于允许开火相当于0.0274533弧度误差=2.0°/0.0174533 = 1度/ 0.0087266 = 0.5度
 # 物理射击窗口尺寸（米）
 shooting_range_h = 0.15     # 射击窗口高度（原参0.15m）
 shooting_range_w_small = 0.15 # 射击窗口宽度（原参0.15m）

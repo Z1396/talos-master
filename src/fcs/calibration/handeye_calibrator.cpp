@@ -206,14 +206,15 @@ std::expected<HandEyeResult, std::string> HandEyeCalibrator::calibrate() noexcep
 
     // 一致性残差校验：正确解必须满足 A_i * X * B_i 恒为同一固定变换（base → target）
     // 以首帧结果为参考，统计其余样本相对参考的平移偏差，单位：米
-    double total_error  = 0.0;
     Eigen::Matrix4d X   = Eigen::Matrix4d::Identity();
     X.block<3, 3>(0, 0) = R_result;
     X.block<3, 1>(0, 3) = t_result;
 
     Eigen::Matrix4d reference = Eigen::Matrix4d::Identity();
     bool has_reference        = false;
-    size_t residual_count     = 0;
+    // 保留每个样本的残差：RMS 会把个别坏样本平均掉，最差/中位数才反映可用性
+    std::vector<double> residuals;
+    residuals.reserve(samples_.size());
 
     for (const auto& sample : samples_) {
         const Eigen::Matrix4d consistency =
@@ -226,22 +227,38 @@ std::expected<HandEyeResult, std::string> HandEyeCalibrator::calibrate() noexcep
             continue;
         }
 
-        // 平移偏差平方累加
+        // 单样本平移偏差（米）
         const Eigen::Vector3d diff = consistency.block<3, 1>(0, 3) - reference.block<3, 1>(0, 3);
-        total_error += diff.squaredNorm();
-        ++residual_count;
+        residuals.push_back(diff.norm());
+    }
+
+    double total_error = 0.0;
+    for (const double r : residuals) {
+        total_error += r * r;
     }
     // 均方根平移偏差（米），无量纲的旋转偏差不参与统计
-    double rms = residual_count > 0
-                   ? std::sqrt(total_error / static_cast<double>(residual_count))
-                   : 0.0;
+    const double rms = residuals.empty()
+                         ? 0.0
+                         : std::sqrt(total_error / static_cast<double>(residuals.size()));
+
+    // 最差与中位残差：最差 >20mm 基本说明该帧采集有问题（标定板没停稳/角点误检/位姿跳变）
+    double max_error    = 0.0;
+    double median_error = 0.0;
+    if (!residuals.empty()) {
+        std::vector<double> sorted = residuals;
+        std::sort(sorted.begin(), sorted.end());
+        max_error    = sorted.back();
+        median_error = sorted[sorted.size() / 2];
+    }
 
     // 填充输出结构体
     HandEyeResult result;
-    result.translation = t_result;
-    result.rpy         = Eigen::Vector3d(euler.roll, euler.pitch, euler.yaw);
-    result.rms_error   = rms;
-    result.num_samples = static_cast<uint32_t>(samples_.size());
+    result.translation  = t_result;
+    result.rpy          = Eigen::Vector3d(euler.roll, euler.pitch, euler.yaw);
+    result.rms_error    = rms;
+    result.max_error    = max_error;
+    result.median_error = median_error;
+    result.num_samples  = static_cast<uint32_t>(samples_.size());
 
     return result;
 }
@@ -300,6 +317,8 @@ std::expected<void, std::string> save_handeye_result(
     // 标定元信息
     file << "[calibration_info]\n";
     file << "rms_error = " << result.rms_error << "\n";
+    file << "max_error = " << result.max_error << "     # 单样本最大一致性残差(米)\n";
+    file << "median_error = " << result.median_error << "  # 单样本残差中位数(米)\n";
     file << "num_samples = " << result.num_samples << "\n";
     file << "method = \"" << magic_enum::enum_name(method) << "\"\n";
 
@@ -327,6 +346,20 @@ void print_handeye_result(const HandEyeResult& result) noexcept {
     SPDLOG_INFO("  Yaw:   {:7.2f}°", result.rpy.z() * rad_to_deg);
     SPDLOG_INFO("");
     SPDLOG_INFO("RMS Error: {:.2f} mm", result.rms_error * 1000.0);
+    SPDLOG_INFO("Max Error: {:.2f} mm  Median: {:.2f} mm", result.max_error * 1000.0,
+                result.median_error * 1000.0);
+    // 质量判读：最差样本超标说明采集阶段有帧没停稳或角点误检，建议剔除后重标
+    if (result.max_error * 1000.0 > 20.0) {
+        SPDLOG_WARN(
+            "手眼质量：最差样本残差 {:.1f} mm > 20 mm，请检查该帧标定板是否停稳/角点是否正确",
+            result.max_error * 1000.0);
+    } else if (result.rms_error * 1000.0 > 3.0) {
+        SPDLOG_WARN(
+            "手眼质量：RMS {:.1f} mm > 3 mm，建议增加位姿多样性（绕不同轴转动）后重标",
+            result.rms_error * 1000.0);
+    } else {
+        SPDLOG_INFO("手眼质量：合格");
+    }
     SPDLOG_INFO("Samples: {}", result.num_samples);
 }
 

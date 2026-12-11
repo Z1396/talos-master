@@ -56,6 +56,9 @@ camera_link.roll = -5.6586   # 相机横滚角（度）
 camera_link.pitch = 0.8872   # 相机俯仰角（度）
 camera_link.yaw = -1.6256    # 相机偏航角（度）
 
+# 第一个表示枪口坐标相对pitch安装位置的偏移(m)
+# 第二个表示枪口坐标相对yaw安装位置的偏移(m)
+# 第三个表示枪口坐标相对roll安装位置的偏移(m)
 muzzle_link.translation = [0.04624, 0.0, 0.0] # 枪口坐标相对pitch安装位置的偏移
 muzzle_link.roll = 0.0                        # 枪口横滚角
 

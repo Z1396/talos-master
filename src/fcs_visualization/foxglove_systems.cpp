@@ -64,11 +64,12 @@ void register_foxglove_systems(
     using namespace foxglove::systems;
 
     // ====================== 时间轴广播（与后端类型无关） ======================
-    // WebSocket 服务声明了 Time 能力，客户端时间轴的播放头靠 broadcastTime 推进。
-    // 原先只有相机标定发布（每帧图像）里才调用，ImuOnly 这类不开相机的后端从来不广播，
-    // 客户端播放头停在连接时刻，之后的消息全部落在播放头“未来”，Plot 不会绘制，
-    // 看起来就只有一条竖线。这里用 10Hz 定时系统统一广播，任何后端都推进时间轴。
-    scheduler.add_system<talos::fixed_rate<10>>(
+    // WebSocket 服务声明了 Time 能力，客户端时间轴的播放头跟随服务端广播的时间。
+    // 这是全链路唯一的时间源：只广播“当前时刻”，不再用图像时间戳广播
+    // （图像时间戳在桥接积压/断流时会明显落后，会把播放头钉在过去，
+    //   导致所有按当前时刻记录的消息落在播放头之后、面板不绘制，只剩一条竖线）。
+    // 50Hz 广播，保证播放头落后最新消息不超过 20ms，Plot 不会丢掉最新一段数据。
+    scheduler.add_system<talos::fixed_rate<50>>(
         "foxglove_time_broadcast",
         [](talos::res<std::shared_ptr<FoxgloveServer>> server) {
             // 资源包装解引用后才是 shared_ptr；服务未创建成功时直接跳过

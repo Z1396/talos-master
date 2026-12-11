@@ -166,6 +166,16 @@ struct IntrinsicResult {
     uint32_t num_samples{0}; ///< 参与求解的有效样本帧数
     uint32_t width{0};       ///< 图像宽度像素
     uint32_t height{0};      ///< 图像高度像素
+
+    // ===== 标定质量指标：只看全局 RMS 无法判断内参是否可用，这里按工程验收口径补齐 =====
+    std::vector<double> per_view_rms;         ///< 每帧重投影 RMS（像素），顺序与采集样本一致
+    double max_view_rms{0.0};                 ///< 最差单帧重投影 RMS（像素）
+    int worst_view_index{-1};                 ///< 最差帧下标，-1 表示未统计
+    // 内参标准差，顺序与 OpenCV calibrateCameraExtended 一致：
+    // [fx, fy, cx, cy, k1, k2, p1, p2, k3]
+    Eigen::Matrix<double, 9, 1> param_std{Eigen::Matrix<double, 9, 1>::Zero()};
+    double cv_rms{0.0};           ///< 留出交叉验证集重投影 RMS（像素），0 表示未做验证
+    uint32_t cv_views{0};         ///< 留出的验证视图数量
 };
 
 /**
@@ -176,6 +186,10 @@ struct HandEyeResult {
     Eigen::Vector3d rpy{Eigen::Vector3d::Zero()};         ///< 旋转欧拉角 [roll,pitch,yaw] 单位弧度
     double rms_error{0.0};                                ///< 手眼求解均方根误差，单位米
     uint32_t num_samples{0};                              ///< 参与求解的位姿配对样本数量
+
+    // ===== 质量指标：RMS 会把个别坏样本平均掉，最差/中位数才能真正反映可用性 =====
+    double max_error{0.0};    ///< 单样本一致性残差最大值（米），超过 20mm 基本说明该帧采集有问题
+    double median_error{0.0}; ///< 单样本一致性残差中位数（米）
 };
 
 /**

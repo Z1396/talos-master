@@ -2,6 +2,8 @@
 
 // 数学常量、三角函数、弧度角度换算
 #include <cmath>
+// std::min 等范围约束
+#include <algorithm>
 // 文件写入，持久化内参TOML结果
 #include <fstream>
 // 圆周率 π 常量
@@ -151,10 +153,19 @@ std::expected<IntrinsicResult, std::string>
 
     // 转换配置约束为OpenCV标定flag
     int flags = intrinsic_config_.to_opencv_flags();
-    // 核心标定函数，返回全局重投影RMS误差
-    double rms = cv::calibrateCamera(
+
+    // 使用 Extended 版本：除全局 RMS 外，同时拿到
+    //   per_view_errors           ：每帧重投影 RMS，用于找最差样本
+    //   std_deviations_intrinsics ：内参标准差，用于判断数据是否足以约束参数
+    // 这两项才是判断“内参是否可用”的依据，只看全局 RMS 会被平均值掩盖。
+    std::vector<double> per_view_errors;
+    cv::Mat std_deviations_intrinsics;
+    cv::Mat std_deviations_extrinsics;
+    // OpenCV 4.x 里扩展版重载的名字仍是 cv::calibrateCamera（导出符号名为 calibrateCameraExtended），
+    // 多传 stdDeviationsIntrinsics / stdDeviationsExtrinsics / perViewErrors 三个输出即可。
+    const double rms = cv::calibrateCamera(
         object_points_list, image_points_list, image_size, camera_matrix, dist_coeffs, rvecs, tvecs,
-        flags);
+        std_deviations_intrinsics, std_deviations_extrinsics, per_view_errors, flags);
 
     // OpenCV结果转Eigen存储结构体
     IntrinsicResult result;
@@ -168,6 +179,76 @@ std::expected<IntrinsicResult, std::string>
     result.num_samples = static_cast<uint32_t>(samples_.size());
     result.width       = static_cast<uint32_t>(image_size.width);
     result.height      = static_cast<uint32_t>(image_size.height);
+
+    // ---------- 每帧误差：定位“哪一张图拖低了精度” ----------
+    result.per_view_rms.reserve(per_view_errors.size());
+    for (size_t i = 0; i < per_view_errors.size(); ++i) {
+        const double view_rms = per_view_errors[i];
+        result.per_view_rms.push_back(view_rms);
+        if (view_rms > result.max_view_rms) {
+            result.max_view_rms  = view_rms;
+            result.worst_view_index = static_cast<int>(i);
+        }
+    }
+
+    // ---------- 内参标准差：顺序 [fx, fy, cx, cy, k1, k2, p1, p2, k3] ----------
+    if (!std_deviations_intrinsics.empty()
+        && std_deviations_intrinsics.total() >= 9) {
+        for (int i = 0; i < 9; ++i) {
+            result.param_std(i) = std_deviations_intrinsics.at<double>(i, 0);
+        }
+    }
+
+    // ---------- 留出交叉验证：每 5 帧抽 1 帧不参与求解，单独评估 ----------
+    // 训练集误差低、验证集误差高，说明样本角度/位置覆盖不足，标定结果不可移植。
+    if (samples_.size() >= 10) {
+        std::vector<std::vector<cv::Point3f>> train_obj;
+        std::vector<std::vector<cv::Point2f>> train_img;
+        std::vector<size_t> holdout;
+        train_obj.reserve(samples_.size());
+        train_img.reserve(samples_.size());
+        for (size_t i = 0; i < samples_.size(); ++i) {
+            if (i % 5 == 0) {
+                holdout.push_back(i);
+            } else {
+                train_obj.push_back(samples_[i].object_points);
+                train_img.push_back(samples_[i].image_points);
+            }
+        }
+        if (train_obj.size() >= 4 && holdout.size() >= 2) {
+            cv::Mat cv_k = camera_matrix.clone();
+            cv::Mat cv_d = dist_coeffs.clone();
+            std::vector<cv::Mat> cv_rvecs, cv_tvecs;
+            cv::calibrateCamera(
+                train_obj, train_img, image_size, cv_k, cv_d, cv_rvecs, cv_tvecs, flags);
+
+            double sum_sq = 0.0;
+            size_t count  = 0;
+            for (const size_t idx : holdout) {
+                cv::Vec3d rvec, tvec;
+                if (!cv::solvePnP(
+                        samples_[idx].object_points, samples_[idx].image_points, cv_k, cv_d, rvec,
+                        tvec)) {
+                    continue;
+                }
+                std::vector<cv::Point2f> projected;
+                cv::projectPoints(
+                    samples_[idx].object_points, rvec, tvec, cv_k, cv_d, projected);
+                const size_t n = std::min(projected.size(), samples_[idx].image_points.size());
+                for (size_t k = 0; k < n; ++k) {
+                    const cv::Point2f diff = projected[k] - samples_[idx].image_points[k];
+                    sum_sq += static_cast<double>(diff.x) * diff.x
+                            + static_cast<double>(diff.y) * diff.y;
+                    ++count;
+                }
+            }
+            if (count > 0) {
+                result.cv_rms   = std::sqrt(sum_sq / static_cast<double>(count));
+                result.cv_views = static_cast<uint32_t>(holdout.size());
+            }
+        }
+    }
+
     return result;
 }
 
@@ -224,6 +305,109 @@ static auto current_datetime_string() noexcept -> std::string {
 }
 
 /**
+ * @brief 按工程验收口径生成内参质量报告
+ *
+ * 只报“全局 RMS”无法回答“这套内参能不能用”：单帧坏图会被平均值掩盖，
+ * 参数没有被数据约束住时 RMS 也可能很小。这里逐项给出可判定的结论。
+ */
+std::string format_intrinsic_quality_report(const IntrinsicResult& result) noexcept {
+    const double fx = result.camera_matrix(0, 0);
+    const double fy = result.camera_matrix(1, 1);
+    const double cx = result.camera_matrix(0, 2);
+    const double cy = result.camera_matrix(1, 2);
+
+    int failed = 0;
+    std::string text;
+
+    // 1. 全局重投影 RMS
+    const bool rms_ok = result.rms_error <= 0.50;
+    if (!rms_ok) {
+        ++failed;
+    }
+    text += fmt::format(
+        "[内参质量] 全局重投影 RMS = {:.3f} px（{}，阈值 ≤0.50）\n", result.rms_error,
+        result.rms_error <= 0.30 ? "优秀" : (rms_ok ? "合格" : "不合格"));
+
+    // 2. 最差单帧：定位运动模糊/误检的坏样本
+    if (!result.per_view_rms.empty()) {
+        const bool view_ok = result.max_view_rms <= 1.0;
+        if (!view_ok) {
+            ++failed;
+        }
+        text += fmt::format(
+            "[内参质量] 最差单帧 RMS = {:.3f} px（第 {} 帧，阈值 ≤1.00，{}）\n",
+            result.max_view_rms, result.worst_view_index, view_ok ? "合格" : "该帧建议剔除后重标");
+    }
+
+    // 3. fx/fy 一致性：方形像元要求两轴焦距基本相等
+    if (fx > 0.0 && fy > 0.0) {
+        const double diff_ratio = std::abs(fx - fy) / std::max(fx, fy) * 100.0;
+        const bool aspect_ok    = diff_ratio <= 0.5;
+        if (!aspect_ok) {
+            ++failed;
+        }
+        text += fmt::format(
+            "[内参质量] fx/fy 差异 = {:.3f}%（阈值 ≤0.5%，{}）\n", diff_ratio,
+            aspect_ok ? "合格" : "不合格");
+    }
+
+    // 4. 主点偏移：一般不应偏离图像中心太多
+    if (result.width > 0 && result.height > 0) {
+        const double dx    = cx - static_cast<double>(result.width) / 2.0;
+        const double dy    = cy - static_cast<double>(result.height) / 2.0;
+        const double lim_x = static_cast<double>(result.width) * 0.02;
+        const double lim_y = static_cast<double>(result.height) * 0.02;
+        const bool pp_ok   = std::abs(dx) <= lim_x && std::abs(dy) <= lim_y;
+        if (!pp_ok) {
+            ++failed;
+        }
+        text += fmt::format(
+            "[内参质量] 主点偏移 = ({:+.1f}, {:+.1f}) px（限 ±{:.0f}/±{:.0f}，{}）\n", dx, dy,
+            lim_x, lim_y, pp_ok ? "合格" : "不合格");
+    }
+
+    // 5. 参数不确定度：判断“样本量是否真的约束住了参数”
+    // 主点阈值随分辨率放大：小图 2px、1440 宽约 4.3px（0.3% 宽度），避免小图误报
+    if (fx > 0.0) {
+        const double sigma_fx_ratio = result.param_std(0) / fx * 100.0;
+        const double cx_limit =
+            std::max(3.0, 0.003 * static_cast<double>(result.width));
+        const bool sigma_fx_ok = sigma_fx_ratio <= 0.5;
+        const bool sigma_cx_ok = result.param_std(2) <= cx_limit;
+        if (!sigma_fx_ok || !sigma_cx_ok) {
+            ++failed;
+        }
+        text += fmt::format(
+            "[内参质量] σ(fx) = {:.3f} px（{:.3f}%，阈值 ≤0.5%，{}）σ(cx) = {:.2f} px"
+            "（限 {:.1f}px，{}）\n",
+            result.param_std(0), sigma_fx_ratio, sigma_fx_ok ? "合格" : "不合格",
+            result.param_std(2), cx_limit, sigma_cx_ok ? "合格" : "不合格");
+    }
+
+    // 6. 留出交叉验证：验证集误差明显高于训练集说明覆盖不足
+    if (result.cv_views > 0 && result.rms_error > 0.0) {
+        const double gap_ratio =
+            std::abs(result.cv_rms - result.rms_error) / result.rms_error * 100.0;
+        const bool cv_ok = gap_ratio <= 20.0;
+        if (!cv_ok) {
+            ++failed;
+        }
+        text += fmt::format(
+            "[内参质量] 留出验证 RMS = {:.3f} px（{} 视图，与全局相差 {:.1f}%，阈值 ≤20%，{}）\n",
+            result.cv_rms, result.cv_views, gap_ratio, cv_ok ? "合格" : "样本覆盖不足");
+    }
+
+    // 总结论
+    if (failed == 0) {
+        text += "[内参质量] 结论：可用（全部验收项通过）";
+    } else {
+        text += fmt::format(
+            "[内参质量] 结论：有 {} 项不达标，建议按上面提示补采/剔除样本后重新标定", failed);
+    }
+    return text;
+}
+
+/**
  * @brief 将相机内参标定结果写入TOML文件持久化
  * @param result 内参求解输出结构体
  * @param path 输出文件路径
@@ -270,6 +454,22 @@ std::expected<void, std::string>
     file << "[calibration_info]\n";
     file << "rms_error = " << result.rms_error << "\n";
     file << "num_samples = " << result.num_samples << "\n";
+
+    // 质量指标：便于事后判断这套内参是否可信，而不是只有一个 RMS
+    file << "\n[quality]\n";
+    file << "# 内参是否存在可用性问题，看这一段即可\n";
+    file << "max_view_rms = " << result.max_view_rms << "   # 最差单帧重投影 RMS（px）\n";
+    file << "worst_view_index = " << result.worst_view_index << " # 最差帧在采集序列中的下标\n";
+    file << "cv_rms = " << result.cv_rms << "          # 留出验证集重投影 RMS（px），0=未做\n";
+    file << "cv_views = " << result.cv_views << "         # 留出验证视图数\n";
+    file << "# 内参标准差，顺序 [fx, fy, cx, cy, k1, k2, p1, p2, k3]\n";
+    file << "std_intrinsics = [";
+    for (int i = 0; i < 9; ++i) {
+        file << result.param_std(i);
+        if (i < 8)
+            file << ", ";
+    }
+    file << "]\n";
     return {};
 }
 

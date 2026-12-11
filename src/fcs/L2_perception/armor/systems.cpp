@@ -49,63 +49,37 @@ namespace fcs::L2 {
 namespace {
 
 /**
- * @brief 将网络输出无序装甲四点，按逆时针标准顺序重排
- * 标准装甲四点固定顺序：左上 → 右上 → 右下 → 左下
- * @param points 神经网络推理输出未排序四点cv::Point2f数组
- * @return 按逆时针排布标准化四点数组std::array<cv::Point2f,4>
- * 核心原理：
- * 1. 计算四点几何中心；
- * 2. 每个点相对中心求向量与X轴夹角；
- * 3. 夹角从大到小降序排序，天然形成逆时针环绕顺序；
+ * @brief 把装甲四点统一成 PnP 模型点顺序：左上 → 右上 → 右下 → 左下
+ *
+ * 关键约束：**锚点（index 0）必须保持为网络输出的语义左上角，只允许修正环绕方向。**
+ *
+ * 旧实现按“相对几何中心的极角降序”重排。锚点由极角最大的顶点决定，会随装甲板在
+ * 画面中的平面内旋转而跳变：实测（仿真正方形装甲旋转扫描）在平面内旋转约 22° 时，
+ * 排序结果的锚点跳到下一个顶点，四个角点整体轮换一位。PnP 的三维模型点是固定的
+ * [左上,右上,右下,左下]，角点一旦轮换，图像点与模型点就错配，解出来的距离/角度
+ * 会突然跳变；目标静止时不跨过这个角度所以稳定，一旦运动、角度在 22° 附近来回摆动，
+ * 就表现为“角点抖动、测距测角不稳”。
+ *
+ * 现在只做一步：用有符号面积判断环绕方向，方向与模型点相反时翻转后三个点，
+ * 锚点始终不动，因而与目标姿态无关、完全稳定。
+ *
+ * @param points 网络输出四点，index 0 为装甲左上角
+ * @return 左上 → 右上 → 右下 → 左下
  */
 std::array<cv::Point2f, 4> sort_corners(const std::array<cv::Point2f, 4>& points) {
-    // 步骤1：累加所有点坐标，计算四点几何中心
-    cv::Point2f center(0.0f, 0.0f);
-    // 范围for遍历四个角点，累加XY
-    for (const auto& p : points) {
-        center += p;
+    // 鞋带公式求有符号面积的两倍（图像坐标系 y 向下）
+    double area2 = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const cv::Point2f& u = points[static_cast<size_t>(i)];
+        const cv::Point2f& v = points[static_cast<size_t>((i + 1) & 3)];
+        area2 += static_cast<double>(u.x) * static_cast<double>(v.y)
+               - static_cast<double>(v.x) * static_cast<double>(u.y);
     }
-    // 四个点求平均得到中心点坐标
-    center *= 0.25f;
-
-    // 临时结构体：存储单个角点 + 该点相对中心的夹角
-    struct Item {
-        cv::Point2f point; // 图像像素坐标
-        float angle;       // 相对中心点向量与X轴夹角（单位度）
-    };
-    // 定义动态vector存放四点数据，预分配4个内存，避免扩容开销
-    std::vector<Item> sorted;
-    sorted.reserve(4);
-
-    // 遍历四个装甲角点，逐点计算夹角存入容器
-    for (const auto& p : points) {
-        // 步骤2：计算当前点相对几何中心的偏移向量
-        cv::Point2f dir = p - center;
-
-        // 计算向量模长，用于单位化归一化
-        float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
-        // 防止模长接近0（四点重合除零崩溃），阈值过滤极小向量
-        if (len > 1e-6f) {
-            // 向量单位化，转为单位向量，消除距离对角度计算的影响
-            dir.x /= len;
-            dir.y /= len;
-        }
-
-        // 步骤3：atan2(-y, x) 计算向量与X轴正方向夹角，值域[-180°,180°]
-        // 叉乘cross = -y，点乘dot = x，atan2(叉,点)得到平面旋转角
-        float angle = std::atan2(-dir.y, dir.x) * 180.0f / static_cast<float>(CV_PI);
-        // 当前点与对应夹角存入临时数组
-        sorted.push_back({p, angle});
+    // 逆时针环绕（左上→右上→右下→左下）面积为正；为负说明方向相反，翻转后三点
+    if (area2 < 0.0) {
+        return {points[0], points[3], points[2], points[1]};
     }
-
-    // 步骤4：自定义排序规则，夹角降序排列，实现逆时针四点顺序
-    std::sort(sorted.begin(), sorted.end(), [](const Item& a, const Item& b) {
-        // a夹角更大排在前面，逆时针顺序
-        return a.angle > b.angle;
-    });
-
-    // 按排序结果，依次取出四点返回标准化数组
-    return {sorted[0].point, sorted[1].point, sorted[2].point, sorted[3].point};
+    return points;
 }
 
 /**
